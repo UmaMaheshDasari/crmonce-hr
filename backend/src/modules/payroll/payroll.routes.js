@@ -22,7 +22,7 @@ const payrollSettings = require('../../services/payroll-settings.service');
 const ptMaster = require('../../services/pt-master.service');
 const activity = require('../../services/activity.service');
 const policy = require('../../services/company.policy');
-const monthlyBalance = require('../../services/monthly-balance.service');
+const attendanceDeduction = require('../../services/attendance-deduction.service');
 const { buildPayslipPdf, payslipModel, computeFigures } = require('../../services/payslip.service');
 const { emailPayslip } = require('../../services/payslip-notify.service');
 const { buildReport } = require('../../services/payroll-reports.service');
@@ -42,7 +42,7 @@ const isReleased = (p) => String(p?.hr_status) === String(RELEASED_STATUS) || to
 // Base columns always present + computed/workflow columns that may not be
 // provisioned yet (selected/stored optionally so payroll works before migration).
 const BASE_SELECT = 'hr_hrpayrollid,hr_month,hr_year,hr_basic,hr_allowances,hr_deductions,hr_netpay,hr_status,hr_processeddate,_hr_hremployee_value';
-const OPT_SELECT = 'hr_gross,hr_overtime,hr_lop,hr_hourdeduction,hr_advance,hr_hra,hr_special,hr_medical,hr_conveyance,hr_pf,hr_professionaltax,hr_incometax,hr_presentdays,hr_absentdays,hr_workingdays,hr_paydays,hr_approvedby,hr_approveddate,hr_releasedby,hr_releaseddate,hr_emailsent,hr_emailsenttime,hr_locked,hr_lockedby,hr_lockeddate';
+const OPT_SELECT = 'hr_gross,hr_overtime,hr_lop,hr_hourdeduction,hr_advance,hr_hra,hr_special,hr_medical,hr_conveyance,hr_pf,hr_professionaltax,hr_incometax,hr_presentdays,hr_absentdays,hr_workingdays,hr_paydays,hr_approvedby,hr_approveddate,hr_releasedby,hr_releaseddate,hr_emailsent,hr_emailsenttime,hr_locked,hr_lockedby,hr_lockeddate,hr_attendancecalc';
 const OPT_FIELDS = OPT_SELECT.split(',');
 
 // create/update that retry WITHOUT the optional (computed/workflow) columns if
@@ -55,6 +55,25 @@ async function createOpt(data) {
 async function updateOpt(id, data) {
   try { return await d365.update(PAYROLL, id, data); }
   catch (err) { if (!d365._isMissingProperty(err)) throw err; return d365.update(PAYROLL, id, stripOpt(data)); }
+}
+
+// Compact, immutable audit snapshot of the attendance-based deduction for the payroll row
+// (daily shortages, approved regularizations, grants, extra-hour adjustments, final deduction).
+// Stored in the optional hr_attendancecalc memo column; capped so it always stays valid JSON.
+function snapshotAttendanceCalc(calc, gross, pt, net) {
+  const s = {
+    v: 1, gross, pt, net, deduction: calc.attendanceDeduction,
+    requiredMin: calc.requiredMinutes, actualMin: calc.actualWorkedMinutes,
+    lateMin: calc.totalLateMinutes, earlyMin: calc.totalEarlyMinutes,
+    extraMin: calc.totalExtraMinutes, grantMin: calc.totalGrantMinutes,
+    fullLeaves: calc.approvedFullDayLeaves, halfLeaves: calc.approvedHalfDayLeaves, leaveMin: calc.totalApprovedLeaveMinutes,
+    eligibleMin: calc.eligibleShortageMinutes, nonEligibleMin: calc.nonEligibleShortageMinutes,
+    absenceMin: calc.unauthorizedAbsenceMinutes, firmMin: calc.firmShortageMinutes,
+    adjustedMin: calc.adjustedMinutes, unadjustedMin: calc.unadjustedShortageMinutes,
+    perMin: round2(calc.perMinuteSalary), perHour: round2(calc.perHourSalary), dHpd: calc.deductionHoursPerDay,
+    days: (calc.perDay || []).filter((d) => d.shortageMin > 0).map((d) => ({ d: d.date, m: d.shortageMin, e: d.offsettable ? 1 : 0, k: d.kind })),
+  };
+  try { const j = JSON.stringify(s); return j.length > 9900 ? JSON.stringify({ ...s, days: [] }) : j; } catch { return ''; }
 }
 
 // ── Salary-structure gate for approve / release ───────────────────
@@ -289,59 +308,40 @@ async function runGeneration({ month, year, employeeIds } = {}) {
       const monthStart = `${year}-${pad2(month)}-01`;
       const rules = settings.attendanceRules || {};
       const useNewRules = monthStart >= (rules.effectiveDate || policy.attendance.newRulesFrom());
-      let lopDaysForEngine = att.lopDays;                 // default: legacy day-based LOP
-      let hourShortageDeduction = 0, shortageHours = 0, hourlyRate = 0, monthlyHourBalance = 0;
+      const baseGross = ['basic', 'hra', 'special', 'medical', 'conveyance', 'otherAllowance'].reduce((s, k) => s + (Number(earnings[k]) || 0), 0);
+      let lopDaysForEngine = att.lopDays;                 // legacy day-based LOP (PRE-cutoff months only)
+      let hourShortageDeduction = 0, attendanceCalc = null;
       let presentDaysStore = att.presentDays, absentDaysStore = att.absentDays, payDaysStore = att.payDays;
-      if (useNewRules && rules.enableMonthlyHourBalance !== false) {
-        const bal = await monthlyBalance.buildMonthlyBalance({ employeeId: emp.hr_hremployeeid, year, month });
-        monthlyHourBalance = bal.monthlyDifference; shortageHours = bal.shortageHours;
-        // Day-based LOP is ALWAYS cut for an uncovered absence — it is NEVER offset by extra
-        // hours worked on other days (company rule: no approved leave applied → LOP):
-        //   • full ABSENT working day (no punch, no approved leave)      → 1.0 LOP
-        //   • uncovered HALF-DAY (punched a half day, no approved leave)  → 0.5 LOP
-        // Both counts from buildMonthlyBalance are already NET of approved leave (a leave day
-        // is excused before it is ever classified Present/Half/Absent). `bal.halfDays` also
-        // includes missing-punch "incomplete" days for display — those are NOT half-day
-        // absences, so they are excluded from the half-day LOP (hr_halfday status only).
-        const dayLopEnabled = rules.absentCreatesLop !== false;   // default ON
-        const trueHalfDays = Math.max(0, round2(bal.halfDays - bal.incompleteDays));
-        const absentLop = dayLopEnabled ? bal.absentDays : 0;
-        const halfLop = dayLopEnabled ? round2(trueHalfDays * 0.5) : 0;
-        lopDaysForEngine = round2(absentLop + halfLop);
-        presentDaysStore = round2(bal.presentDays + bal.halfDays * 0.5);
-        absentDaysStore = lopDaysForEngine;
-        payDaysStore = Math.max(0, round2(att.workingDays - lopDaysForEngine));
-        // When a half-day is day-LOP'd above, remove it from the hour balance so the SAME
-        // half-day is never deducted twice (its 0.5-day LOP AND its short hours). Recompute
-        // the shortage with the true half-days dropped (worked + required hours both removed),
-        // leaving the hourly shortage to cover only full PRESENT days that fell short.
-        if (dayLopEnabled && halfLop > 0) {
-          const fd = bal.workingDays > 0 ? round2(bal.baseRequiredHours / bal.workingDays) : 9;
-          const presentOnly = monthlyBalance.computeMonthlySummary({
-            workingDays: Math.max(0, round2(bal.workingDays - trueHalfDays)),
-            approvedLeaveHours: bal.approvedLeaveHours,
-            approvedAdjustmentHours: bal.approvedAdjustmentHours,
-            absentDays: bal.absentDays,
-            presentWorkedHours: bal.presentWorkedHours,
-            halfWorkedHours: 0,                            // true half-days are day-LOP'd, not hour-deducted
-            incompleteDays: bal.incompleteDays,
-            incompleteSurplusHours: bal.incompleteSurplusHours,
-            incompleteFirmShortageHours: bal.incompleteFirmShortageHours,
-            fullDayExpected: fd,
-          });
-          shortageHours = presentOnly.shortageHours;
-        }
-        if (rules.enableHourlyShortageDeduction !== false && shortageHours > 0) {
-          const ded = await monthlyBalance.estimateSalaryDeduction({ employeeId: emp.hr_hremployeeid, year, month, shortageHours });
-          hourShortageDeduction = Number(ded.salaryDeduction) || 0;
-          hourlyRate = Number(ded.hourlyRate) || 0;
-        }
+      if (useNewRules) {
+        // ── ATTENDANCE-BASED DEDUCTION (approved business rules, 2026-12) ──
+        // No fixed half/full-day LOP. Deduct ONLY unadjusted shortage MINUTES × per-minute salary
+        // (perMinute = gross / (salaryWorkingDays × deductionHoursPerDay[9] × 60)). Daily shortage =
+        // grace-adjusted late + early. Extra hours offset a day's late/early ONLY when it has an
+        // approved Late Login/Early Logout regularization AND the monthly pool covers it (approval
+        // alone never waives). Approved Attendance-Request grants reduce a day once (not re-pooled).
+        // Unauthorized full-day absence (540 min) is NEVER offset. Approved leave excused once.
+        // Isolated: does NOT touch monthly-balance (dashboard), the payroll engine, or overtime.
+        const calc = await attendanceDeduction.buildAttendanceDeduction({
+          employeeId: emp.hr_hremployeeid, year, month,
+          monthlyGross: baseGross, salaryWorkingDays: att.workingDays,
+          deductionHoursPerDay: Number(rules.deductionHoursPerDay) || 9,
+          enabled: rules.enableHourlyShortageDeduction !== false,
+        });
+        attendanceCalc = calc;
+        lopDaysForEngine = 0;                             // day-based LOP replaced by the minute-based model
+        hourShortageDeduction = calc.attendanceDeduction;
+        // Register day-counts: Present stays the attended count; Absent/Payable reflect the
+        // shortage expressed as equivalent days (deduction ÷ a full day) for the Attendance Register.
+        const dHpd = Number(rules.deductionHoursPerDay) || 9;
+        const shortageEquivDays = dHpd > 0 ? round2(calc.unadjustedShortageMinutes / (dHpd * 60)) : 0;
+        presentDaysStore = att.presentDays;
+        absentDaysStore = shortageEquivDays;
+        payDaysStore = Math.max(0, round2(att.workingDays - shortageEquivDays));
       }
 
       // Professional Tax from the MASTER (state + gross + month). The resolved
       // amount is stored on the row, so this month's payslip is immutable even if
-      // slabs change later.
-      const baseGross = ['basic', 'hra', 'special', 'medical', 'conveyance', 'otherAllowance'].reduce((s, k) => s + (Number(earnings[k]) || 0), 0);
+      // slabs change later. (baseGross computed above with the attendance deduction.)
       const ptAmount = await ptMaster.getProfessionalTax(emp.hr_ptstate || settings.defaultPtState, baseGross, payrollDate);
 
       // Collect this employee's warnings (attendance/leave/PT/working-days).
@@ -368,6 +368,10 @@ async function runGeneration({ month, year, employeeIds } = {}) {
         hr_workingdays: Math.round(att.workingDays), hr_paydays: Math.round(payDaysStore),
         hr_status: draft, hr_locked: 'false', hr_processeddate: new Date().toISOString(),
       };
+      // Audit trail — immutable minute-level breakdown of the attendance deduction (daily
+      // shortages, approved regularizations, grants, extra-hour adjustments, final deduction).
+      // Best-effort: stored only if the (optional) column exists; never blocks generation.
+      if (attendanceCalc) record.hr_attendancecalc = snapshotAttendanceCalc(attendanceCalc, baseGross, ptAmount, c.netSalary);
 
       if (row) { await updateOpt(row.hr_hrpayrollid, record); updated++; }
       else { await createOpt({ 'hr_hremployee@odata.bind': `/hr_hremployees(${emp.hr_hremployeeid})`, ...record }); created++; }
@@ -377,7 +381,7 @@ async function runGeneration({ month, year, employeeIds } = {}) {
       try {
         activity.record({
           category: 'Payroll', type: 'payroll_calculated', title: 'Payroll Calculated', name: emp.hr_hremployee1,
-          meta: `${emp.hr_hremployee1}: structure ${structure.id} (eff ${structure.effectiveFrom}) · WD ${att.workingDays} P ${att.presentDays} AL ${att.approvedLeaveDays} LOP ${att.lopDays} · PT ₹${c.professionalTax} · Net ₹${c.netSalary}`,
+          meta: `${emp.hr_hremployee1}: structure ${structure.id} (eff ${structure.effectiveFrom}) · WD ${att.workingDays} P ${att.presentDays} AL ${att.approvedLeaveDays}${attendanceCalc ? ` · unadj ${attendanceCalc.unadjustedShortageMinutes}m (late ${attendanceCalc.totalLateMinutes} early ${attendanceCalc.totalEarlyMinutes} adj ${attendanceCalc.adjustedMinutes}) attDed ₹${attendanceCalc.attendanceDeduction}` : ` LOP ${att.lopDays}`} · PT ₹${c.professionalTax} · Net ₹${c.netSalary}`,
         });
       } catch { /* audit is best-effort */ }
     }

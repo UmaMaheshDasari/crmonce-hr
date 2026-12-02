@@ -19,6 +19,10 @@ const str = (schema, display, maxLength = 40) => ({
   '@odata.type': 'Microsoft.Dynamics.CRM.StringAttributeMetadata',
   SchemaName: schema, MaxLength: maxLength, FormatName: { Value: 'Text' }, RequiredLevel: req(), DisplayName: label(display), Description: label(display),
 });
+const memo = (schema, display, maxLength = 10000) => ({
+  '@odata.type': 'Microsoft.Dynamics.CRM.MemoAttributeMetadata',
+  SchemaName: schema, MaxLength: maxLength, Format: 'TextArea', RequiredLevel: req(), DisplayName: label(display), Description: label(display),
+});
 
 const COLUMNS = [
   int('hr_Gross', 'Gross Salary'),
@@ -49,6 +53,9 @@ const COLUMNS = [
   str('hr_ReleasedDate', 'Released Date', 30),
   str('hr_EmailSent', 'Payslip Email Sent', 10),
   str('hr_EmailSentTime', 'Payslip Email Time', 30),
+  // Attendance-based deduction audit snapshot (JSON): daily shortages, approved regularizations,
+  // grants, extra-hour adjustments, per-minute rate and final deduction. Memo (multiline) column.
+  memo('hr_AttendanceCalc', 'Attendance Deduction Breakdown', 10000),
 ];
 
 const isExists = (m) => /already exists|duplicate|with the name|with a name|is not unique/i.test(m || '');

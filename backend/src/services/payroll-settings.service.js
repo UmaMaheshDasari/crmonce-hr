@@ -68,6 +68,7 @@ const PAYROLL_SETTINGS_DEFAULTS = {
   hr_halfdayminhours: '5',                  // worked >= this & < Full Day min → Half Day
   hr_fulldayexpectedhours: '9',             // monthly expected hours for a Full Day
   hr_halfdayexpectedhours: '5',             // monthly expected hours for a Half Day
+  hr_deductionhoursperday: '9',             // salary-rate basis for the attendance deduction (per-min = gross/(WD×this×60)); separate from overtime's workinghoursperday(8)
   hr_enablemonthlyhourbalance: 'true',      // compute the monthly hour balance
   hr_enablehourlyshortagededuction: 'true', // deduct salary for a negative monthly balance
   hr_approvedleavededuction: 'false',       // approved leave never deducts (default)
@@ -221,6 +222,8 @@ function resolve(settings = null) {
       halfDayMinHours: num(g.hr_halfdayminhours, 5),
       fullDayExpectedHours: num(g.hr_fulldayexpectedhours, 9),
       halfDayExpectedHours: num(g.hr_halfdayexpectedhours, 5),
+      deductionHoursPerDay: num(g.hr_deductionhoursperday, 9),   // attendance-deduction salary-rate basis (NOT overtime)
+
       enableMonthlyHourBalance: bool(g.hr_enablemonthlyhourbalance),
       enableHourlyShortageDeduction: bool(g.hr_enablehourlyshortagededuction),
       approvedLeaveDeduction: bool(g.hr_approvedleavededuction),
