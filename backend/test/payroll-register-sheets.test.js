@@ -162,9 +162,9 @@ for (const type of ['attendance-register', 'bank-transfer']) {
   });
 }
 
-test('attendance-register columns include the attendance-deduction breakdown', async () => {
+test('attendance-register columns are unchanged', async () => {
   const hdr = (await buildType('attendance-register', [row('a', 'A', 8, 2026)])).getWorksheet('Aug 2026').getRow(1).values.slice(1);
-  assert.deepEqual(hdr, ['Employee ID', 'Employee', 'Month', 'Year', 'Present', 'Absent', 'Salary Working Days', 'Payable Days', 'Late (min)', 'Early (min)', 'Extra (min)', 'Adjusted (min)', 'Unadjusted (min)', 'Absent LOP (₹)', 'Attendance Deduction (₹)', 'Total Deduction (₹)']);
+  assert.deepEqual(hdr, ['Employee ID', 'Employee', 'Month', 'Year', 'Present', 'Absent', 'Salary Working Days', 'Payable Days', 'Absent LOP (₹)', 'Hourly Shortage Deduction (₹)', 'Total Deduction (₹)']);
 });
 
 test('bank-transfer columns are unchanged', async () => {
