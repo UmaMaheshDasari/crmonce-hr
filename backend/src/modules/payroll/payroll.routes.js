@@ -295,42 +295,12 @@ async function runGeneration({ month, year, employeeIds } = {}) {
       if (useNewRules && rules.enableMonthlyHourBalance !== false) {
         const bal = await monthlyBalance.buildMonthlyBalance({ employeeId: emp.hr_hremployeeid, year, month });
         monthlyHourBalance = bal.monthlyDifference; shortageHours = bal.shortageHours;
-        // Day-based LOP is ALWAYS cut for an uncovered absence — it is NEVER offset by extra
-        // hours worked on other days (company rule: no approved leave applied → LOP):
-        //   • full ABSENT working day (no punch, no approved leave)      → 1.0 LOP
-        //   • uncovered HALF-DAY (punched a half day, no approved leave)  → 0.5 LOP
-        // Both counts from buildMonthlyBalance are already NET of approved leave (a leave day
-        // is excused before it is ever classified Present/Half/Absent). `bal.halfDays` also
-        // includes missing-punch "incomplete" days for display — those are NOT half-day
-        // absences, so they are excluded from the half-day LOP (hr_halfday status only).
-        const dayLopEnabled = rules.absentCreatesLop !== false;   // default ON
-        const trueHalfDays = Math.max(0, round2(bal.halfDays - bal.incompleteDays));
-        const absentLop = dayLopEnabled ? bal.absentDays : 0;
-        const halfLop = dayLopEnabled ? round2(trueHalfDays * 0.5) : 0;
-        lopDaysForEngine = round2(absentLop + halfLop);
+        // Absent LOP = truly-absent working days only (half/short attended days are NOT
+        // day-LOP'd here — they flow through the hour balance instead).
+        lopDaysForEngine = rules.absentCreatesLop !== false ? bal.absentDays : 0;
         presentDaysStore = round2(bal.presentDays + bal.halfDays * 0.5);
         absentDaysStore = lopDaysForEngine;
         payDaysStore = Math.max(0, round2(att.workingDays - lopDaysForEngine));
-        // When a half-day is day-LOP'd above, remove it from the hour balance so the SAME
-        // half-day is never deducted twice (its 0.5-day LOP AND its short hours). Recompute
-        // the shortage with the true half-days dropped (worked + required hours both removed),
-        // leaving the hourly shortage to cover only full PRESENT days that fell short.
-        if (dayLopEnabled && halfLop > 0) {
-          const fd = bal.workingDays > 0 ? round2(bal.baseRequiredHours / bal.workingDays) : 9;
-          const presentOnly = monthlyBalance.computeMonthlySummary({
-            workingDays: Math.max(0, round2(bal.workingDays - trueHalfDays)),
-            approvedLeaveHours: bal.approvedLeaveHours,
-            approvedAdjustmentHours: bal.approvedAdjustmentHours,
-            absentDays: bal.absentDays,
-            presentWorkedHours: bal.presentWorkedHours,
-            halfWorkedHours: 0,                            // true half-days are day-LOP'd, not hour-deducted
-            incompleteDays: bal.incompleteDays,
-            incompleteSurplusHours: bal.incompleteSurplusHours,
-            incompleteFirmShortageHours: bal.incompleteFirmShortageHours,
-            fullDayExpected: fd,
-          });
-          shortageHours = presentOnly.shortageHours;
-        }
         if (rules.enableHourlyShortageDeduction !== false && shortageHours > 0) {
           const ded = await monthlyBalance.estimateSalaryDeduction({ employeeId: emp.hr_hremployeeid, year, month, shortageHours });
           hourShortageDeduction = Number(ded.salaryDeduction) || 0;
