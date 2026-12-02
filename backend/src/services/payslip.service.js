@@ -95,10 +95,50 @@ function computeFigures(p = {}) {
   const deductionRows = [
     ['Provident Fund (PF)', pf], ['Professional Tax', professionalTax],
     ['Income Tax (TDS)', incomeTax], ['LOP Deduction', lop],
-    ['Hourly Shortage Deduction', hourShortage],
+    ['Attendance Deduction', hourShortage],
     ['Advance Salary', advance], ['Other Deductions', otherDeductions],
   ].filter(([, amt]) => amt > 0);
   return { gross, deductions, net, earnings, deductionRows };
+}
+
+// Minutes → "Xh Ym" (or "Ym"). Used by the attendance-deduction breakdown.
+const hm = (min) => { const m = Math.max(0, Math.round(Number(min) || 0)); const h = Math.floor(m / 60), r = m % 60; return h ? `${h}h ${r}m` : `${r}m`; };
+
+/**
+ * Parse the hr_attendancecalc JSON audit snapshot into the Section-6 payroll report fields.
+ * Returns null when there is no snapshot (legacy rows / not provisioned) so the UI hides it.
+ */
+function parseAttendanceCalc(raw) {
+  if (!raw) return null;
+  let s; try { s = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch { return null; }
+  if (!s || typeof s !== 'object') return null;
+  const n = (v) => Math.round(Number(v) || 0);
+  return {
+    requiredHours: Math.round((n(s.requiredMin) / 60) * 100) / 100,
+    actualHours: Math.round((n(s.actualMin) / 60) * 100) / 100,
+    totalLateMinutes: n(s.lateMin), totalEarlyMinutes: n(s.earlyMin), totalExtraMinutes: n(s.extraMin),
+    totalGrantMinutes: n(s.grantMin),
+    approvedFullDayLeaves: n(s.fullLeaves), approvedHalfDayLeaves: n(s.halfLeaves),
+    totalApprovedLeaveHours: Math.round((n(s.leaveMin) / 60) * 100) / 100,
+    adjustedMinutes: n(s.adjustedMin), unadjustedShortageMinutes: n(s.unadjustedMin),
+    unauthorizedAbsenceMinutes: n(s.absenceMin), firmShortageMinutes: n(s.firmMin),
+    perHourSalary: Number(s.perHour) || 0, perMinuteSalary: Number(s.perMin) || 0,
+    deductionHoursPerDay: n(s.dHpd) || 9, attendanceDeduction: n(s.deduction),
+    // Pre-formatted rows for a simple table in the UI (label + value).
+    rows: [
+      ['Required Working Hours', hm(s.requiredMin)],
+      ['Actual Working Hours', hm(s.actualMin)],
+      ['Total Late Login', hm(s.lateMin)],
+      ['Total Early Logout', hm(s.earlyMin)],
+      ['Total Extra Working', hm(s.extraMin)],
+      ['Approved Full-Day Leaves', String(n(s.fullLeaves))],
+      ['Approved Half-Day Leaves', String(n(s.halfLeaves))],
+      ['Total Approved Leave Hours', hm(s.leaveMin)],
+      ['Adjusted (by extra hours)', hm(s.adjustedMin)],
+      ['Unadjusted Shortage', hm(s.unadjustedMin)],
+    ],
+    days: Array.isArray(s.days) ? s.days : [],
+  };
 }
 
 /**
@@ -114,7 +154,9 @@ async function payslipModel({ payroll, employee, company }) {
   const { email, website } = resolveContact(company);
   const f = computeFigures(p);
   const asMoney = ([label, amount]) => ({ label, amount, display: money(amount) });
+  const attendanceBreakdown = parseAttendanceCalc(p.hr_attendancecalc);
   return {
+    attendanceBreakdown,
     company: {
       name: company.hr_name || 'Company', gstin: company.hr_gstin || '', cin: company.hr_cin || '',
       addressLines: companySvc.addressLines(company), email, website, logoUrl: company.hr_logourl || '/crmonce-logo.png',
