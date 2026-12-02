@@ -83,10 +83,10 @@ function computeAttendanceDeduction({ days = [], salary = {}, opts = {} } = {}) 
     const firm = min0(d.firmMin);
     firmShortageMinutes += firm;
 
-    // Late+Early shortage, reduced by the Layer-1 grant (once), capped so we never deduct the
-    // leave-covered part (cap = required − excused half) or more than a full day.
-    const cap = Math.max(0, required - leaveMin);
-    const lateEarly = Math.min(cap, Math.max(0, min0(d.lateMin) + min0(d.earlyMin) - min0(d.grantMin)));
+    // Late+Early shortage, reduced by the Layer-1 grant AND any approved half-day-leave minutes
+    // (the leave authorizes that part of the day, so its late/early is never deducted — this also
+    // corrects computeSession measuring late/early against the FULL shift on a half-leave day).
+    const lateEarly = Math.max(0, min0(d.lateMin) + min0(d.earlyMin) - min0(d.grantMin) - leaveMin);
     if (d.eligible) eligibleShortageMinutes += lateEarly; else nonEligibleShortageMinutes += lateEarly;
     perDay.push({ date: d.date, kind: d.leaveHalf ? 'leave_half' : 'attended', shortageMin: lateEarly + firm, firmMin: firm, offsettable: !!d.eligible && lateEarly > 0 });
   }

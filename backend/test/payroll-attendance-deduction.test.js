@@ -117,10 +117,13 @@ test('11. approved half-day leave → no duplicate deduction for the leave half'
   assert.strictEqual(r.attendanceDeduction, 0);
 });
 
-// 11b ── half-day leave caps the deductible part at the non-leave half
-test('11b. half-day leave + late beyond the worked half → capped at the unleaved half', () => {
-  const r = run([day({ leaveHalf: true, leaveMin: 270, lateMin: 400, workedMin: 140 })]);
-  assert.strictEqual(r.nonEligibleShortageMinutes, 270, 'never deducts the leave-covered 270');
+// 11b ── half-day leave reduces the shortage by the leave minutes (leave is never deducted)
+test('11b. half-day leave (morning) + arrived late to the worked half → only the real late is deducted', () => {
+  // Leave covers 270 min; computeSession measures late vs the FULL shift (300), so the leave
+  // minutes must be removed → real late into the worked half = 30.
+  const r = run([day({ leaveHalf: true, leaveMin: 270, lateMin: 300, earlyMin: 0, workedMin: 240 })]);
+  assert.strictEqual(r.nonEligibleShortageMinutes, 30, 'leave-covered minutes are not deducted');
+  assert.strictEqual(r.attendanceDeduction, rupees(30));
 });
 
 // 12 ──
