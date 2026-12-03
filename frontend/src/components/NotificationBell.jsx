@@ -56,6 +56,30 @@ export default function NotificationBell() {
   const [unread, setUnread] = useState(0);
   const ref = useRef(null);
   const socketRef = useRef(null);
+  const seq = useRef(0);
+
+  const MAX = 30;
+  const storageKey = user ? `hrms:notifs:${user.id}` : null;
+
+  // Load persisted notifications on mount / user change, so the bell is NOT empty
+  // after a refresh or navigation (socket events are live-only; without this the
+  // list resets to [] every page load).
+  useEffect(() => {
+    if (!storageKey) { setNotifs([]); setUnread(0); return; }
+    try {
+      const raw = localStorage.getItem(storageKey);
+      const saved = raw ? JSON.parse(raw) : [];
+      const list = Array.isArray(saved) ? saved.slice(0, MAX) : [];
+      setNotifs(list);
+      setUnread(list.filter((n) => !n.read).length);
+    } catch { setNotifs([]); setUnread(0); }
+  }, [storageKey]);
+
+  // Persist on every change (per-user key). try/catch guards private-mode / quota.
+  useEffect(() => {
+    if (!storageKey) return;
+    try { localStorage.setItem(storageKey, JSON.stringify(notifs.slice(0, MAX))); } catch { /* ignore */ }
+  }, [notifs, storageKey]);
 
   useEffect(() => {
     if (!user) return;
@@ -69,15 +93,22 @@ export default function NotificationBell() {
     const socket = io(socketUrl);
     socketRef.current = socket;
     socket.emit('register', user.id);
+    // Re-register after any (re)connect so targeted notifyUser() events keep arriving
+    // when the socket drops and reconnects (otherwise the server loses our mapping).
+    socket.on('connect', () => socket.emit('register', user.id));
 
-    const events = ['leave:updated', 'payroll:processed', 'recruitment:new_applicant', 'attendance:anomaly', 'request:new', 'goal:assigned', 'goal:reassigned', 'profile:updated', 'profile:verification', 'profile:verified', 'document:pending', 'document:verified', 'advance:requested', 'advance:approved', 'advance:rejected'];
-    events.forEach(evt => {
-      socket.on(evt, (payload) => {
-        const notif = { id: Date.now(), event: evt, payload, time: new Date(), read: false };
-        setNotifs(prev => [notif, ...prev].slice(0, 20));
-        setUnread(n => n + 1);
-      });
+    // Catch EVERY server event (namespace:action), not a hardcoded subset — so new
+    // notification types (leave:pending, compoff:*, histattendance:*, latelogin:*, …)
+    // appear without a code change. Skip the live attendance-punch feed (not a
+    // personal notification) and any non-namespaced/reserved event.
+    const IGNORE = new Set(['attendance:punch']);
+    socket.onAny((event, payload) => {
+      if (typeof event !== 'string' || !event.includes(':') || IGNORE.has(event)) return;
+      const notif = { id: `${Date.now()}-${seq.current++}`, event, payload: payload || {}, time: new Date().toISOString(), read: false };
+      setNotifs((prev) => [notif, ...prev].slice(0, MAX));
+      setUnread((n) => n + 1);
     });
+
     return () => socket.disconnect();
   }, [user]);
 
@@ -91,7 +122,23 @@ export default function NotificationBell() {
   const markAllRead = () => { setNotifs(n => n.map(x => ({ ...x, read: true }))); setUnread(0); };
 
   const getLabel = (evt, payload) => {
-    if (evt === 'leave:updated') return `Leave request ${payload.status}`;
+    if (evt === 'leave:updated') return `Leave request ${payload.status || 'updated'}`;
+    if (evt === 'leave:pending') return `New leave request${payload.employeeName ? ` from ${payload.employeeName}` : ''} pending approval`;
+    if (evt === 'leave:reminder') return payload.message || 'Please apply leave for your absent days';
+    if (evt === 'compoff:pending') return `Comp-off request${payload.employeeName ? ` from ${payload.employeeName}` : ''}${payload.workedDate ? ` for ${payload.workedDate}` : ''}`;
+    if (evt === 'compoff:granted') return `Comp-off granted${payload.days ? ` — ${payload.days} day(s)` : ''}`;
+    if (evt === 'compoff:raised') return `Comp-off raised${payload.workedDate ? ` for ${payload.workedDate}` : ''}`;
+    if (evt === 'compoff:approved') return `Your comp-off was approved${payload.workedDate ? ` (${payload.workedDate})` : ''}`;
+    if (evt === 'compoff:rejected') return `Your comp-off request was rejected${payload.remarks ? `: ${payload.remarks}` : ''}`;
+    if (evt === 'compoff:cancelled') return `Comp-off cancelled${payload.workedDate ? ` for ${payload.workedDate}` : ''}`;
+    if (evt === 'compoff:expired') return `Comp-off expired${payload.workedDate ? ` for ${payload.workedDate}` : ''}`;
+    if (evt === 'histattendance:pending') return `Attendance regularization${payload.employeeName ? ` from ${payload.employeeName}` : ''}${payload.date ? ` for ${payload.date}` : ''}`;
+    if (evt === 'histattendance:submitted') return `Attendance regularization submitted${payload.date ? ` for ${payload.date}` : ''}`;
+    if (evt === 'histattendance:approved') return `Your attendance regularization was approved${payload.date ? ` (${payload.date})` : ''}`;
+    if (evt === 'histattendance:rejected') return `Your attendance regularization was rejected${payload.date ? ` (${payload.date})` : ''}`;
+    if (evt === 'latelogin:submitted') return `Late-login request${payload.employeeName ? ` from ${payload.employeeName}` : ''}${payload.date ? ` for ${payload.date}` : ''}`;
+    if (evt === 'attendance:alert') return payload.message || payload.issue || 'Attendance alert';
+    if (evt === 'payroll:recalc_needed' || evt === 'payroll:needs_regeneration') return payload.message || `Payroll needs regeneration${payload.month ? ` for ${payload.month}` : ''}`;
     if (evt === 'payroll:processed') return `Payroll processed for ${payload.month}`;
     if (evt === 'recruitment:new_applicant') return `New applicant for ${payload.jobTitle}`;
     if (evt === 'attendance:anomaly') return `Attendance issue on ${payload.date}: ${payload.issue}`;
@@ -119,7 +166,9 @@ export default function NotificationBell() {
       const s = payload.status === 'verified' ? 'approved' : payload.status === 'rejected' ? 'rejected' : 're-upload requested';
       return `Document ${payload.docName || ''} — ${s}${payload.remarks ? `: ${payload.remarks}` : ''}`;
     }
-    return evt;
+    // Humanize any unmapped event ("leave:pending" → "Leave pending") instead of
+    // showing the raw event key.
+    return evt.replace(/[:_]/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
   };
 
   return (
@@ -174,7 +223,7 @@ export default function NotificationBell() {
                     <p className={`text-sm leading-snug ${n.read ? 'text-gray-600' : 'text-gray-900 font-medium'}`}>
                       {getLabel(n.event, n.payload)}
                     </p>
-                    <p className="text-xs text-gray-400 mt-1">{formatDistanceToNow(n.time, { addSuffix: true })}</p>
+                    <p className="text-xs text-gray-400 mt-1">{formatDistanceToNow(new Date(n.time), { addSuffix: true })}</p>
                   </div>
                   {!n.read && <div className="w-2 h-2 bg-indigo-500 rounded-full flex-shrink-0 mt-2" />}
                 </div>
