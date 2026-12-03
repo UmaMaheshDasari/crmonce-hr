@@ -4,6 +4,7 @@ import { BellAlertIcon } from '@heroicons/react/24/solid';
 import { io } from 'socket.io-client';
 import { useAuth } from '../context/AuthContext';
 import { formatDistanceToNow } from 'date-fns';
+import { getLabel, isValidNotif } from '../utils/notification-labels';
 
 const ICONS = {
   'leave:updated': (
@@ -54,6 +55,12 @@ export default function NotificationBell() {
   const [notifs, setNotifs] = useState([]);
   const [open, setOpen] = useState(false);
   const [unread, setUnread] = useState(0);
+  // hydrated is STATE, not a ref, on purpose (M3): the persist effect must read the
+  // value captured in the SAME render it runs in. A ref would already be mutated to
+  // true by the load effect in the same commit, so persist would still fire once with
+  // the stale initial [] and clobber the just-loaded storage. As state, persist sees
+  // `false` on the mount commit and only writes after load sets it true on a later render.
+  const [hydrated, setHydrated] = useState(false);
   const ref = useRef(null);
   const socketRef = useRef(null);
   const seq = useRef(0);
@@ -65,21 +72,28 @@ export default function NotificationBell() {
   // after a refresh or navigation (socket events are live-only; without this the
   // list resets to [] every page load).
   useEffect(() => {
-    if (!storageKey) { setNotifs([]); setUnread(0); return; }
+    setHydrated(false);
+    if (!storageKey) { setNotifs([]); setUnread(0); setHydrated(true); return; }
     try {
       const raw = localStorage.getItem(storageKey);
       const saved = raw ? JSON.parse(raw) : [];
-      const list = Array.isArray(saved) ? saved.slice(0, MAX) : [];
+      const list = Array.isArray(saved) ? saved.filter(isValidNotif).slice(0, MAX) : [];
       setNotifs(list);
       setUnread(list.filter((n) => !n.read).length);
     } catch { setNotifs([]); setUnread(0); }
+    // Mark hydrated only AFTER the load attempt finishes — including when storage is
+    // unavailable or JSON.parse throws — so the persist effect below never writes the
+    // pre-load state.
+    finally { setHydrated(true); }
   }, [storageKey]);
 
-  // Persist on every change (per-user key). try/catch guards private-mode / quota.
+  // Persist on every change (per-user key). Gated on `hydrated` so the initial empty
+  // array is never written over the saved notifications (M3). try/catch guards
+  // private-mode / quota.
   useEffect(() => {
-    if (!storageKey) return;
+    if (!storageKey || !hydrated) return;
     try { localStorage.setItem(storageKey, JSON.stringify(notifs.slice(0, MAX))); } catch { /* ignore */ }
-  }, [notifs, storageKey]);
+  }, [notifs, storageKey, hydrated]);
 
   useEffect(() => {
     if (!user) return;
@@ -92,24 +106,36 @@ export default function NotificationBell() {
       : 'http://localhost:5000';
     const socket = io(socketUrl);
     socketRef.current = socket;
-    socket.emit('register', user.id);
+
     // Re-register after any (re)connect so targeted notifyUser() events keep arriving
     // when the socket drops and reconnects (otherwise the server loses our mapping).
-    socket.on('connect', () => socket.emit('register', user.id));
+    const onConnect = () => socket.emit('register', user.id);
+    socket.on('connect', onConnect);
+    socket.emit('register', user.id);   // eager register for an already-open connection
 
     // Catch EVERY server event (namespace:action), not a hardcoded subset — so new
     // notification types (leave:pending, compoff:*, histattendance:*, latelogin:*, …)
     // appear without a code change. Skip the live attendance-punch feed (not a
-    // personal notification) and any non-namespaced/reserved event.
+    // personal notification) and any non-namespaced/reserved event. Only the
+    // pre-rendered label is kept on the notification — the raw payload (names,
+    // amounts, remarks) is deliberately NOT stored (M4).
     const IGNORE = new Set(['attendance:punch']);
-    socket.onAny((event, payload) => {
+    const onAny = (event, payload) => {
       if (typeof event !== 'string' || !event.includes(':') || IGNORE.has(event)) return;
-      const notif = { id: `${Date.now()}-${seq.current++}`, event, payload: payload || {}, time: new Date().toISOString(), read: false };
+      const notif = { id: `${Date.now()}-${seq.current++}`, event, time: new Date().toISOString(), read: false, label: getLabel(event, payload) };
       setNotifs((prev) => [notif, ...prev].slice(0, MAX));
       setUnread((n) => n + 1);
-    });
+    };
+    socket.onAny(onAny);
 
-    return () => socket.disconnect();
+    // Remove OUR listeners before disconnecting (M1). socket.io-client multiplexes a
+    // single Socket per URL, so a StrictMode remount / effect re-run would otherwise
+    // stack extra onAny handlers on the reused socket and double every notification.
+    return () => {
+      socket.offAny(onAny);
+      socket.off('connect', onConnect);
+      socket.disconnect();
+    };
   }, [user]);
 
   // Close dropdown on outside click
@@ -120,56 +146,6 @@ export default function NotificationBell() {
   }, []);
 
   const markAllRead = () => { setNotifs(n => n.map(x => ({ ...x, read: true }))); setUnread(0); };
-
-  const getLabel = (evt, payload) => {
-    if (evt === 'leave:updated') return `Leave request ${payload.status || 'updated'}`;
-    if (evt === 'leave:pending') return `New leave request${payload.employeeName ? ` from ${payload.employeeName}` : ''} pending approval`;
-    if (evt === 'leave:reminder') return payload.message || 'Please apply leave for your absent days';
-    if (evt === 'compoff:pending') return `Comp-off request${payload.employeeName ? ` from ${payload.employeeName}` : ''}${payload.workedDate ? ` for ${payload.workedDate}` : ''}`;
-    if (evt === 'compoff:granted') return `Comp-off granted${payload.days ? ` — ${payload.days} day(s)` : ''}`;
-    if (evt === 'compoff:raised') return `Comp-off raised${payload.workedDate ? ` for ${payload.workedDate}` : ''}`;
-    if (evt === 'compoff:approved') return `Your comp-off was approved${payload.workedDate ? ` (${payload.workedDate})` : ''}`;
-    if (evt === 'compoff:rejected') return `Your comp-off request was rejected${payload.remarks ? `: ${payload.remarks}` : ''}`;
-    if (evt === 'compoff:cancelled') return `Comp-off cancelled${payload.workedDate ? ` for ${payload.workedDate}` : ''}`;
-    if (evt === 'compoff:expired') return `Comp-off expired${payload.workedDate ? ` for ${payload.workedDate}` : ''}`;
-    if (evt === 'histattendance:pending') return `Attendance regularization${payload.employeeName ? ` from ${payload.employeeName}` : ''}${payload.date ? ` for ${payload.date}` : ''}`;
-    if (evt === 'histattendance:submitted') return `Attendance regularization submitted${payload.date ? ` for ${payload.date}` : ''}`;
-    if (evt === 'histattendance:approved') return `Your attendance regularization was approved${payload.date ? ` (${payload.date})` : ''}`;
-    if (evt === 'histattendance:rejected') return `Your attendance regularization was rejected${payload.date ? ` (${payload.date})` : ''}`;
-    if (evt === 'latelogin:submitted') return `Late-login request${payload.employeeName ? ` from ${payload.employeeName}` : ''}${payload.date ? ` for ${payload.date}` : ''}`;
-    if (evt === 'attendance:alert') return payload.message || payload.issue || 'Attendance alert';
-    if (evt === 'payroll:recalc_needed' || evt === 'payroll:needs_regeneration') return payload.message || `Payroll needs regeneration${payload.month ? ` for ${payload.month}` : ''}`;
-    if (evt === 'payroll:processed') return `Payroll processed for ${payload.month}`;
-    if (evt === 'recruitment:new_applicant') return `New applicant for ${payload.jobTitle}`;
-    if (evt === 'attendance:anomaly') return `Attendance issue on ${payload.date}: ${payload.issue}`;
-    if (evt === 'request:new') {
-      const kind = payload.requestType === 'late_permission' ? 'late permission' : 'leave';
-      return `New ${kind} request from ${payload.employeeName || 'an employee'}`;
-    }
-    if (evt === 'goal:assigned') {
-      return `New goal assigned: ${payload.title || 'Goal'}${payload.assignedBy ? ` by ${payload.assignedBy}` : ''}`;
-    }
-    if (evt === 'goal:reassigned') {
-      return `Goal re-assigned away: ${payload.title || 'Goal'}${payload.assignedBy ? ` by ${payload.assignedBy}` : ''}`;
-    }
-    if (evt === 'profile:updated') return payload.verification ? 'Profile updated — pending HR verification' : 'Profile updated successfully';
-    if (evt === 'profile:verification') return `Profile verification pending: ${payload.employeeName || 'an employee'}`;
-    if (evt === 'profile:verified') {
-      const s = payload.status === 'verified' ? 'approved' : payload.status === 'rejected' ? 'rejected' : 'sent back for changes';
-      return `Your profile was ${s}`;
-    }
-    if (evt === 'advance:requested') return `Advance salary request${payload.employeeName ? ` from ${payload.employeeName}` : ''}${payload.amount ? ` — ₹${Number(payload.amount).toLocaleString('en-IN')}` : ''}`;
-    if (evt === 'advance:approved') return `Your advance salary was approved${payload.amount ? ` — ₹${Number(payload.amount).toLocaleString('en-IN')}` : ''}`;
-    if (evt === 'advance:rejected') return `Your advance salary request was rejected`;
-    if (evt === 'document:pending') return `Document to verify: ${payload.docName || 'a document'} from ${payload.employeeName || 'an employee'}`;
-    if (evt === 'document:verified') {
-      const s = payload.status === 'verified' ? 'approved' : payload.status === 'rejected' ? 'rejected' : 're-upload requested';
-      return `Document ${payload.docName || ''} — ${s}${payload.remarks ? `: ${payload.remarks}` : ''}`;
-    }
-    // Humanize any unmapped event ("leave:pending" → "Leave pending") instead of
-    // showing the raw event key.
-    return evt.replace(/[:_]/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
-  };
 
   return (
     <div className="relative" ref={ref}>
@@ -221,7 +197,7 @@ export default function NotificationBell() {
                   {ICONS[n.event] || DEFAULT_ICON}
                   <div className="flex-1 min-w-0">
                     <p className={`text-sm leading-snug ${n.read ? 'text-gray-600' : 'text-gray-900 font-medium'}`}>
-                      {getLabel(n.event, n.payload)}
+                      {n.label || getLabel(n.event, n.payload)}
                     </p>
                     <p className="text-xs text-gray-400 mt-1">{formatDistanceToNow(new Date(n.time), { addSuffix: true })}</p>
                   </div>
