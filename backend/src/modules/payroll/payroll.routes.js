@@ -18,6 +18,7 @@ const { computePayrollEngine } = require('../../services/payroll-engine.calc');
 const leaveEngine = require('../../services/leave-engine.service');
 const advanceService = require('../../services/advance.service');
 const salaryStructure = require('../../services/salary-structure.service');
+const { addMissingColumn: addPayrollColumn } = require('../../services/provision-payroll-columns');
 const payrollSettings = require('../../services/payroll-settings.service');
 const ptMaster = require('../../services/pt-master.service');
 const activity = require('../../services/activity.service');
@@ -45,17 +46,43 @@ const BASE_SELECT = 'hr_hrpayrollid,hr_month,hr_year,hr_basic,hr_allowances,hr_d
 const OPT_SELECT = 'hr_gross,hr_overtime,hr_lop,hr_hourdeduction,hr_advance,hr_hra,hr_special,hr_medical,hr_conveyance,hr_pf,hr_professionaltax,hr_incometax,hr_allowancesjson,hr_presentdays,hr_absentdays,hr_workingdays,hr_paydays,hr_approvedby,hr_approveddate,hr_releasedby,hr_releaseddate,hr_emailsent,hr_emailsenttime,hr_locked,hr_lockedby,hr_lockeddate';
 const OPT_FIELDS = OPT_SELECT.split(',');
 
-// create/update that retry WITHOUT the optional (computed/workflow) columns if
-// Dataverse rejects them as unknown — so a not-yet-provisioned column never blocks.
-const stripOpt = (data) => { const r = { ...data }; for (const f of OPT_FIELDS) delete r[f]; return r; };
-async function createOpt(data) {
-  try { return await d365.create(PAYROLL, data); }
-  catch (err) { if (!d365._isMissingProperty(err)) throw err; return d365.create(PAYROLL, stripOpt(data)); }
+// Resilient optional write. If Dataverse rejects an UNKNOWN optional column, we recover
+// PER-COLUMN — never all-or-nothing — so one missing column (e.g. a not-yet-provisioned
+// hr_allowancesjson) can NEVER discard other valid optionals like hr_gross:
+//   1) try to PROVISION the missing column once, then retry the FULL payload (value persists);
+//   2) if it still can't be used (creation refused / metadata still propagating), drop ONLY
+//      that column and retry. Other optional fields are always preserved.
+// Returns the list of columns that had to be dropped ([] = the full payload persisted), so
+// callers can tell the truth about what was (not) saved. Non-missing-property errors bubble.
+async function writeResilient(op, data) {
+  const payload = { ...data };
+  const dropped = [];
+  const provisionTried = new Set();
+  for (let attempt = 0; attempt <= OPT_FIELDS.length + 2; attempt++) {
+    try { await op(payload); return dropped; }
+    catch (err) {
+      if (!d365._isMissingProperty(err)) throw err;              // unrelated error → never hide
+      const col = d365._missingPropertyName(err);
+      if (!col || !(col in payload)) throw err;                   // can't act precisely → bubble
+      // Request-time self-heal (create the missing column) ONLY when auto-provisioning is
+      // enabled — same semantics as server.js (`AUTO_PROVISION !== 'false'`). When it is
+      // disabled we NEVER POST schema metadata; we fall straight through to the safe
+      // per-column drop below (hr_gross and other valid fields are still preserved).
+      if (process.env.AUTO_PROVISION !== 'false' && !provisionTried.has(col)) {
+        provisionTried.add(col);
+        const made = await addPayrollColumn(col, global.logger || console).catch(() => false);
+        if (made) continue;                                       // column exists now → retry FULL
+      }
+      delete payload[col]; dropped.push(col);                     // drop ONLY this one, keep the rest
+      (global.logger || console).warn?.(`[payroll] column '${col}' unavailable — saved without it (other fields preserved)`);
+    }
+  }
+  await op(payload);                                              // final safety net
+  return dropped;
 }
-async function updateOpt(id, data) {
-  try { return await d365.update(PAYROLL, id, data); }
-  catch (err) { if (!d365._isMissingProperty(err)) throw err; return d365.update(PAYROLL, id, stripOpt(data)); }
-}
+/** @returns {Promise<string[]>} columns dropped because they could not be persisted ([] = all saved). */
+async function createOpt(data) { return writeResilient((d) => d365.create(PAYROLL, d), data); }
+async function updateOpt(id, data) { return writeResilient((d) => d365.update(PAYROLL, id, d), data); }
 
 // ── Salary-structure gate for approve / release ───────────────────
 // A payroll ROW stores only snapshot amounts — it carries NO reference to the salary
@@ -198,7 +225,7 @@ payrollRouter.get('/', requireAnyPermission('payroll.view', 'payslip.view'), asy
 
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
     const lim = Math.max(1, parseInt(limit, 10) || 20);
-    const result = await d365.getListOptional(PAYROLL, {
+    const result = await d365.getListResilient(PAYROLL, {
       select: BASE_SELECT, optionalSelect: OPT_SELECT,
       filter: filters.join(' and ') || undefined,
       orderby: 'hr_year desc,hr_month desc',
@@ -348,8 +375,13 @@ async function runGeneration({ month, year, employeeIds } = {}) {
         hr_status: draft, hr_locked: 'false', hr_processeddate: new Date().toISOString(),
       };
 
-      if (row) { await updateOpt(row.hr_hrpayrollid, record); updated++; }
-      else { await createOpt({ 'hr_hremployee@odata.bind': `/hr_hremployees(${emp.hr_hremployeeid})`, ...record }); created++; }
+      let droppedCols;
+      if (row) { droppedCols = await updateOpt(row.hr_hrpayrollid, record); updated++; }
+      else { droppedCols = await createOpt({ 'hr_hremployee@odata.bind': `/hr_hremployees(${emp.hr_hremployeeid})`, ...record }); created++; }
+      // Never silently claim the allowance snapshot was saved if the column was unavailable.
+      if (Array.isArray(droppedCols) && droppedCols.includes('hr_allowancesjson') && extraAllowancesList.length) {
+        warnings.push({ employeeId: emp.hr_hremployeeid, employeeName: emp.hr_hremployee1, code: 'allowance_snapshot_pending', message: 'Named allowances could not be stored yet — the hr_allowancesjson column is still being provisioned. Re-generate this month once provisioning completes.' });
+      }
 
       // Audit snapshot (spec §Audit): salary-structure version, attendance + leave
       // snapshot, PT amount — captured immutably at generation time.
@@ -452,7 +484,7 @@ async function finalizeMonth({ month, year, employeeIds } = {}) {
   const filters = [`hr_year eq ${odInt(year)}`, `hr_month eq ${odInt(month)}`, `hr_status eq ${draft}`];
   const validIds = [...new Set((Array.isArray(employeeIds) ? employeeIds : []).map(odGuid).filter(Boolean))];
   if (validIds.length) filters.push('(' + validIds.map(id => `_hr_hremployee_value eq '${id}'`).join(' or ') + ')');
-  const { data } = await d365.getListOptional(PAYROLL, { select: BASE_SELECT, optionalSelect: OPT_SELECT, filter: filters.join(' and '), top: 2000 });
+  const { data } = await d365.getListResilient(PAYROLL, { select: BASE_SELECT, optionalSelect: OPT_SELECT, filter: filters.join(' and '), top: 2000 });
   let approved = 0, emailed = 0, emailFailed = 0, notified = 0, failed = 0, skippedDisabled = 0, skippedUnverified = 0;
   for (const payroll of data || []) {
     try {
@@ -484,7 +516,7 @@ payrollRouter.patch('/:id/approve', requireAnyPermission('payroll.process'), asy
   try {
     let payroll;
     try {
-      payroll = await d365.getByIdOptional(PAYROLL, req.params.id, { select: BASE_SELECT, optionalSelect: OPT_SELECT });
+      payroll = await d365.getByIdResilient(PAYROLL, req.params.id, { select: BASE_SELECT, optionalSelect: OPT_SELECT });
     } catch (e) {
       if (e?.response?.status === 404) return res.status(404).json({ error: 'Payroll record not found.' });
       throw e;
@@ -697,7 +729,7 @@ payrollRouter.get('/dashboard', requireAnyPermission('payroll.view'), async (req
     const deptOf = new Map(employees.map(e => [e.id, e.department]));
 
     // Payroll rows for the whole year (trends need all 12 months).
-    const pr = await d365.getListOptional(PAYROLL, {
+    const pr = await d365.getListResilient(PAYROLL, {
       select: BASE_SELECT, optionalSelect: OPT_SELECT, filter: `hr_year eq ${year}`, top: 5000,
     });
     const rows = (pr.data || []).map(r => ({
@@ -746,7 +778,7 @@ payrollRouter.get('/reports/:type', requireAnyPermission('payroll.export'), asyn
 // GET /:id/payslip  — download the payslip PDF (shared generator)
 payrollRouter.get('/:id/payslip', requireAnyPermission('payroll.view', 'payslip.view'), async (req, res, next) => {
   try {
-    const payroll = await d365.getByIdOptional(PAYROLL, req.params.id, { select: BASE_SELECT, optionalSelect: OPT_SELECT });
+    const payroll = await d365.getByIdResilient(PAYROLL, req.params.id, { select: BASE_SELECT, optionalSelect: OPT_SELECT });
     if (req.user.role === 'employee' && payroll._hr_hremployee_value !== req.user.id) {
       return res.status(403).json({ error: 'Access denied' });
     }
@@ -771,7 +803,7 @@ payrollRouter.get('/:id/payslip', requireAnyPermission('payroll.view', 'payslip.
 // Load a payroll row + its employee (with the 403 self-scope check). Shared by the
 // payslip-data and email endpoints.
 async function loadPayrollWithEmployee(id, user) {
-  const payroll = await d365.getByIdOptional(PAYROLL, id, { select: BASE_SELECT, optionalSelect: OPT_SELECT });
+  const payroll = await d365.getByIdResilient(PAYROLL, id, { select: BASE_SELECT, optionalSelect: OPT_SELECT });
   if (user.role === 'employee' && payroll._hr_hremployee_value !== user.id) { const e = new Error('Access denied'); e.status = 403; throw e; }
   if (user.role === 'employee' && !isReleased(payroll)) { const e = new Error('This payslip has not been released yet.'); e.status = 403; throw e; }
   const empId = payroll._hr_hremployee_value;
