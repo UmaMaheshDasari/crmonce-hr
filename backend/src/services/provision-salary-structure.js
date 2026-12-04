@@ -69,7 +69,29 @@ const isExists = (m) => /already exists|duplicate|with the name|with a name|is n
 const isMissing = (m) => /Could not find|does not exist|Resource not found|was not found|404/i.test(m || '');
 const isLocked = (m) => /CustomizationLockException|customization is already running|another EntityCustomization|another customization/i.test(m || '');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const sanitize = (e) => (e?.response?.data?.error?.message || e?.message || 'unknown error').toString().slice(0, 500);
 async function post(path, body) { const headers = await d365.getHeaders({ 'Content-Type': 'application/json' }); return axios.post(`${d365.baseUrl}/${path}`, body, { headers }); }
+async function get(path) { const headers = await d365.getHeaders({}); return axios.get(`${d365.baseUrl}/${path}`, { headers }); }
+
+/** The set of attribute logical names currently on the entity (lower-case). Throws on a
+ *  metadata read failure so the caller can treat it as "inconclusive" (never a false set). */
+async function listColumns() {
+  const r = await get(`EntityDefinitions(LogicalName='${ENTITY_LOGICAL}')/Attributes?$select=LogicalName`);
+  return new Set((r.data?.value || []).map((a) => String(a.LogicalName).toLowerCase()));
+}
+
+/** Poll the entity metadata until `logical` is queryable (Dataverse publishes attribute
+ *  metadata ASYNCHRONOUSLY — a column can exist seconds before it is usable in a write).
+ *  Bounded (~tries×delay) so it is safe to run at startup. Returns true only when actually
+ *  present — never a false "ready". */
+async function waitForColumn(logical, { tries = 6, delayMs = 1500 } = {}) {
+  const key = String(logical).toLowerCase();
+  for (let i = 0; i < tries; i++) {
+    try { if ((await listColumns()).has(key)) return true; } catch (_) { /* inconclusive → keep polling */ }
+    await sleep(delayMs);
+  }
+  try { return (await listColumns()).has(key); } catch { return false; }
+}
 
 /** Create a single missing column by its logical name. Repairs a partial schema. */
 async function addMissingColumn(logicalName, log) {
@@ -77,6 +99,45 @@ async function addMissingColumn(logicalName, log) {
   if (!col) return false;
   try { await post(`EntityDefinitions(LogicalName='${ENTITY_LOGICAL}')/Attributes`, col); log?.info?.(`[provision] added salary-structure column ${col.SchemaName}`); return true; }
   catch (e) { const m = e.response?.data?.error?.message || e.message; if (isExists(m)) return true; log?.warn?.(`[provision] salary-structure column ${col.SchemaName}: ${m}`); return false; }
+}
+
+/**
+ * Backfill any declared COLUMNS missing from an ALREADY-EXISTING table (the bug this
+ * fixes: `ensureSalaryStructureTable` used to short-circuit on an existing entity and
+ * never add new columns such as hr_AllowancesJson). Mirrors ensurePayrollColumns:
+ *   • list the entity's attributes ONCE (one metadata call), create only the missing ones;
+ *   • NEVER touch/modify an existing column;
+ *   • "already exists" responses are treated as success;
+ *   • after creating a column, VERIFY it is queryable before counting it ready (so a
+ *     slow metadata publish is not reported as success);
+ *   • each failure is logged with the column name + sanitized Dataverse error.
+ * Returns { ok, created, failed:[names] }. ok=false when any REQUIRED column could not be
+ * created/verified — the caller must NOT then report provisioning success.
+ */
+async function ensureColumns(log = console) {
+  let present = null;
+  try { present = await listColumns(); }
+  catch (e) { log?.warn?.(`[provision] salary-structure attribute list failed (will attempt creates): ${sanitize(e)}`); }
+  const created = []; const failed = [];
+  for (const c of COLUMNS) {
+    const logical = c.SchemaName.toLowerCase();
+    if (present && present.has(logical)) continue;                 // already exists → never modify
+    try {
+      await post(`EntityDefinitions(LogicalName='${ENTITY_LOGICAL}')/Attributes`, c);
+      log?.info?.(`[provision] added salary-structure column ${c.SchemaName}`);
+    } catch (e) {
+      const m = sanitize(e);
+      if (isExists(m)) continue;                                   // raced / already there → fine
+      log?.warn?.(`[provision] salary-structure column ${c.SchemaName} create failed: ${m}`);
+      failed.push(c.SchemaName); continue;
+    }
+    // Created — confirm it is actually queryable before treating it as ready for writes.
+    // Timing is overridable (tests), production defaults otherwise (~6 × 1.5s).
+    const verifyOpts = { tries: Number(process.env.PROVISION_VERIFY_TRIES) || 6, delayMs: Number(process.env.PROVISION_VERIFY_DELAY_MS) || 1500 };
+    if (await waitForColumn(logical, verifyOpts)) created.push(c.SchemaName);
+    else { log?.warn?.(`[provision] salary-structure column ${c.SchemaName} created but not yet queryable (metadata propagating)`); failed.push(c.SchemaName); }
+  }
+  return { ok: failed.length === 0, created, failed };
 }
 
 async function createSchema(log) {
@@ -95,7 +156,10 @@ async function ensureSalaryStructureTable(log = console, opts = {}) {
   const { retry = false, retryIntervalMs = 30000, retryTimeoutMs = 10 * 60 * 1000 } = opts;
   try {
     await d365.getList(ENTITY_SET, { top: 1 });
-    return { status: 'exists' };
+    // The table exists — BACKFILL any columns missing from it (e.g. a newly-added
+    // hr_AllowancesJson). Do NOT claim success if a required column couldn't be created.
+    const cols = await ensureColumns(log);
+    return cols.ok ? { status: 'exists' } : { status: 'partial', failed: cols.failed };
   } catch (e) {
     const m = e.response?.data?.error?.message || e.message;
     if (!isMissing(m)) { log?.warn?.(`[provision] salary-structure probe inconclusive (${m}); skipping`); return { status: 'unavailable', reason: m }; }
@@ -117,4 +181,4 @@ async function ensureSalaryStructureTable(log = console, opts = {}) {
   }
 }
 
-module.exports = { ensureSalaryStructureTable, addMissingColumn };
+module.exports = { ensureSalaryStructureTable, addMissingColumn, ensureColumns, waitForColumn, listColumns };

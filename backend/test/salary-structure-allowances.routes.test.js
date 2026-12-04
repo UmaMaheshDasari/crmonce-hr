@@ -17,6 +17,7 @@ process.env.AZURE_TENANT_ID = process.env.AZURE_TENANT_ID || 'x';
 const { test, before, after, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert');
 const express = require('express');
+const axios = require('axios');
 const d365 = require('../src/services/d365.service');
 const router = require('../src/modules/payroll/salary-structure.routes');
 
@@ -126,4 +127,66 @@ test('EDIT re-sending the same allowances (UI flow) preserves them', async () =>
   assert.strictEqual(res.status, 200);
   const mainUpdate = updates.find((u) => u.id === 's1' && u.data.hr_allowancesjson !== undefined);
   assert.deepStrictEqual(JSON.parse(mainUpdate.data.hr_allowancesjson), [{ name: 'Bonus', amount: 5000 }]);
+});
+
+// ── Fix 2: safe writes when the hr_allowancesjson column is (not) available ──
+test('7 — a NORMAL save (column available) persists allowances and does NOT flag them pending', async () => {
+  const res = await fetch(`${base}/salary/s1`, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ basic: 40000, customAllowances: [{ name: 'Bonus', amount: 5000 }] }),
+  });
+  assert.strictEqual(res.status, 200);
+  const body = await res.json();
+  assert.strictEqual(body.allowancesSaved, undefined, 'ordinary success — no pending flag');
+  assert.strictEqual(body.warning, undefined);
+  const upd = updates.find((u) => u.id === 's1' && u.data.hr_allowancesjson !== undefined);
+  assert.match(upd.data.hr_allowancesjson, /Bonus/);
+});
+
+test('8 — MISSING column: base saved WITHOUT allowances, response flags it, submitted data preserved (no silent loss)', async () => {
+  // addMissingColumn (inside writeWithRepair) must not hit the network.
+  const savedGh = d365.getHeaders, savedPost = axios.post;
+  d365.getHeaders = async () => ({}); axios.post = async () => ({ data: {} });
+  // update throws "property does not exist" while the body carries hr_allowancesjson; succeeds without it.
+  d365.update = async (entity, id, data) => {
+    if (data.hr_allowancesjson !== undefined) {
+      const e = new Error("The property 'hr_allowancesjson' does not exist on type 'hr_salarystructure'.");
+      e.response = { status: 400, data: { error: { message: "The property 'hr_allowancesjson' does not exist on type 'hr_salarystructure'." } } };
+      throw e;
+    }
+    updates.push({ id, data });
+    return { ...structRow(), ...data, hr_allowancesjson: undefined };
+  };
+  try {
+    const res = await fetch(`${base}/salary/s1`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ basic: 40000, customAllowances: [{ name: 'Bonus', amount: 5000 }] }),
+    });
+    assert.strictEqual(res.status, 200, 'base structure still saved');
+    const body = await res.json();
+    assert.strictEqual(body.allowancesSaved, false, 'clearly reports allowances were NOT saved');
+    assert.ok(/not saved yet|still being set up/i.test(body.warning || ''), 'includes a warning');
+    assert.deepStrictEqual(body.pendingAllowances, [{ name: 'Bonus', amount: 5000 }], 'submitted allowances preserved for retry');
+    const succeeded = updates.find((u) => u.id === 's1');
+    assert.ok(succeeded, 'the base structure was written');
+    assert.strictEqual(succeeded.data.hr_allowancesjson, undefined, 'the successful write carried NO allowances column');
+    assert.strictEqual(succeeded.data.hr_basic, 40000, 'the rest of the structure was saved');
+  } finally { d365.getHeaders = savedGh; axios.post = savedPost; }
+});
+
+test('9 — an UNRELATED Dataverse 400 is NOT treated as a missing-column error (no strip, surfaces the error)', async () => {
+  d365.update = async (entity, id, data) => {
+    const e = new Error('A validation error occurred: hr_basic is out of range.');
+    e.response = { status: 400, data: { error: { message: 'A validation error occurred: hr_basic is out of range.' } } };
+    e.status = 400; throw e;
+  };
+  const res = await fetch(`${base}/salary/s1`, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ basic: 40000, customAllowances: [{ name: 'Bonus', amount: 5000 }] }),
+  });
+  assert.strictEqual(res.status, 400, 'unrelated error surfaces as a failure, not a partial success');
+  const body = await res.json();
+  assert.match(body.error || '', /validation error|out of range/i);
+  assert.strictEqual(body.allowancesSaved, undefined, 'never a partial-success shape for an unrelated error');
+  assert.strictEqual(updates.length, 0, 'no stripped retry was written');
 });
