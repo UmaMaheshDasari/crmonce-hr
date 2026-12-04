@@ -16,6 +16,10 @@ const round = (v) => Math.round(Number(v) || 0);
 const nn = (v) => Math.max(0, Number(v) || 0);
 
 const EARNING_KEYS = ['basic', 'hra', 'special', 'medical', 'conveyance', 'otherAllowance'];
+// Professional Tax base = the fixed salary components (Basic + HRA + Special + Medical
+// + Conveyance + Other Allowance). Business rule: PT applies to the regular monthly
+// salary but NOT to named/additional allowances (Bonus, …) or overtime.
+const PT_BASE_KEYS = [...EARNING_KEYS];
 
 /** Per-day salary base for LOP, per the configured LOP basis. */
 function perDaySalary(gross, { lopBasis, salaryWorkingDays, calendarDays }) {
@@ -34,11 +38,15 @@ function perDaySalary(gross, { lopBasis, salaryWorkingDays, calendarDays }) {
  * @param {number} [p.advance]         advance-salary recovery this month
  * @returns full itemised breakdown
  */
-function computePayrollEngine({ earnings = {}, settings = {}, overrides = {}, attendance = {}, advance = 0, professionalTax: resolvedPT = null, hourShortageDeduction = 0 } = {}) {
+function computePayrollEngine({ earnings = {}, settings = {}, overrides = {}, attendance = {}, advance = 0, professionalTax: resolvedPT = null, hourShortageDeduction = 0, extraAllowances = 0 } = {}) {
   // ── Earnings ──
   const e = {};
   for (const k of EARNING_KEYS) e[k] = round(earnings[k]);
-  const baseGross = EARNING_KEYS.reduce((s, k) => s + e[k], 0);
+  // Σ named/additional allowances (Bonus, Food, …) — part of Gross, but NOT the PT base.
+  const extra = Math.max(0, round(extraAllowances));
+  const baseGross = EARNING_KEYS.reduce((s, k) => s + e[k], 0) + extra;
+  // PT base excludes Other Allowance + named allowances + overtime (business rule).
+  const ptBase = PT_BASE_KEYS.reduce((s, k) => s + e[k], 0);
 
   const salaryWorkingDays = nn(attendance.salaryWorkingDays);
   const calendarDays = nn(attendance.calendarDays);
@@ -90,7 +98,7 @@ function computePayrollEngine({ earnings = {}, settings = {}, overrides = {}, at
   // The settings toggle can switch PT off entirely (company policy).
   const ptApplicable = !(settings.professionalTax && settings.professionalTax.applicable === false);
   const professionalTax = !ptApplicable ? 0
-    : (resolvedPT != null ? round(resolvedPT) : calculateProfessionalTax(baseGross));
+    : (resolvedPT != null ? round(resolvedPT) : calculateProfessionalTax(ptBase));
 
   const incomeTax = round(overrides.incomeTax) > 0
     ? round(overrides.incomeTax)
@@ -107,7 +115,7 @@ function computePayrollEngine({ earnings = {}, settings = {}, overrides = {}, at
   const netSalary = round(gross - totalDeductions);
 
   return {
-    ...e, overtimePay,
+    ...e, extraAllowances: extra, overtimePay,
     gross,
     perDay: round(perDay),
     pf, professionalTax, incomeTax, lop, hourShortageDeduction: hourShortage,
@@ -118,4 +126,4 @@ function computePayrollEngine({ earnings = {}, settings = {}, overrides = {}, at
   };
 }
 
-module.exports = { computePayrollEngine, perDaySalary, EARNING_KEYS };
+module.exports = { computePayrollEngine, perDaySalary, EARNING_KEYS, PT_BASE_KEYS };

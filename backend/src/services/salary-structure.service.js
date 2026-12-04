@@ -32,6 +32,61 @@ const round = (v) => Math.round(num(v));
 const bool = (v) => v === true || /^(true|yes|1|on)$/i.test(String(v ?? ''));
 const isDate = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ''));
 
+// ── Additional (named) allowances — Bonus, Food, Internet, … ──────────────────
+// Stored as JSON [{ name, amount }] (whole ₹) in the OPTIONAL `hr_allowancesjson`
+// column, separate from the six fixed earning columns. They sum into Gross like any
+// earning. The column is read OPTIONALLY so a not-yet-provisioned column never breaks
+// a structure read (backward-compatible: absent → []).
+const MAX_CUSTOM_ALLOWANCES = 20;
+const MAX_ALLOWANCE_NAME = 60;
+// Names that already have their own fixed column — a named allowance must not shadow them.
+const RESERVED_ALLOWANCE_NAMES = new Set([
+  'basic', 'basic salary', 'hra', 'house rent allowance', 'house rent allowance (hra)',
+  'special allowance', 'medical allowance', 'conveyance', 'conveyance allowance',
+  'other allowance', 'other allowances', 'gross', 'overtime',
+]);
+
+/** Parse the stored JSON (string | array | null) into an array. Never throws. */
+function parseList(v) {
+  if (Array.isArray(v)) return v;
+  if (v == null || v === '') return [];
+  try { const p = JSON.parse(v); return Array.isArray(p) ? p : []; } catch { return []; }
+}
+
+/** Σ amounts of a custom-allowance list (accepts array or stored JSON). */
+function sumCustom(list) { return parseList(list).reduce((s, a) => s + round(a && a.amount), 0); }
+
+/**
+ * Validate + normalize the additional-allowances input. Rejects duplicate names
+ * (case-insensitive), reserved/standard names, blank-named amounts, invalid/negative
+ * amounts, and over-long names; fully-blank rows (no name, no amount — a UI placeholder)
+ * are dropped silently. Returns { ok, errors, value:[{name, amount}] }.
+ */
+function normalizeCustomAllowances(input) {
+  const errors = [];
+  if (input === undefined || input === null) return { ok: true, errors, value: [] };
+  if (!Array.isArray(input)) return { ok: false, errors: ['Additional allowances must be a list.'], value: [] };
+  const out = [];
+  const seen = new Set();
+  for (const raw of input) {
+    const name = String((raw && raw.name) ?? '').trim();
+    const rawAmt = raw && raw.amount;
+    // A name-less row is a UI placeholder (amount defaults to 0) → drop silently; it is
+    // only an error when a POSITIVE amount was entered without a name.
+    if (!name) { if (Number(rawAmt) > 0) errors.push('An additional allowance has an amount but no name.'); continue; }
+    if (name.length > MAX_ALLOWANCE_NAME) { errors.push(`Allowance name is too long (max ${MAX_ALLOWANCE_NAME} characters).`); continue; }
+    const key = name.toLowerCase();
+    if (RESERVED_ALLOWANCE_NAMES.has(key)) { errors.push(`"${name}" is a standard component — use its own field, not an additional allowance.`); continue; }
+    if (seen.has(key)) { errors.push(`Duplicate allowance name "${name}".`); continue; }
+    const p = parseAmount(`Allowance "${name}"`, rawAmt);
+    if (!p.ok) { errors.push(p.error); continue; }
+    seen.add(key);
+    out.push({ name, amount: p.value });
+  }
+  if (out.length > MAX_CUSTOM_ALLOWANCES) return { ok: false, errors: [`Too many additional allowances (max ${MAX_CUSTOM_ALLOWANCES}).`], value: out.slice(0, MAX_CUSTOM_ALLOWANCES) };
+  return { ok: errors.length === 0, errors, value: out };
+}
+
 /**
  * One salary amount. 0 is VALID everywhere (a placeholder structure before the
  * pay is finalised). Negative amounts are rejected, and null / non-numeric
@@ -49,18 +104,30 @@ function parseAmount(label, x) {
   return { ok: true, value: Math.round(n) };
 }
 
-/** Gross = Basic + HRA + Special + Medical + Conveyance + Other Allowance. */
+// Components that count toward the Professional Tax base. Business rule: PT applies to
+// the REGULAR monthly salary — Basic + the fixed allowances (HRA, Special, Medical,
+// Conveyance, Other Allowance) — but NOT to named/additional allowances (Bonus, …),
+// which are occasional/rare, nor to overtime. (Gross still includes everything.)
+const PT_BASE_FIELDS = [...EARNING_FIELDS];   // the six fixed components, excluding named allowances
+
+/** The Professional Tax base = the fixed salary components (excludes named allowances + OT). */
+function ptBaseOf(src = {}) {
+  return PT_BASE_FIELDS.reduce((sum, f) => sum + round(src[f]), 0);
+}
+
+/** Gross = Basic + HRA + Special + Medical + Conveyance + Other Allowance + Σ named allowances. */
 function computeGross(src = {}) {
-  return EARNING_FIELDS.reduce((sum, f) => sum + round(src[f]), 0);
+  return EARNING_FIELDS.reduce((sum, f) => sum + round(src[f]), 0) + sumCustom(src.customAllowances);
 }
 
 /** { gross, professionalTax, totalDeductions, netSalary } from a source. PT is
- *  ALWAYS derived from the slab on gross — never taken from `src.professionalTax`. */
+ *  ALWAYS derived from the slab on the PT BASE (not full gross) — never taken from
+ *  `src.professionalTax`, and never inflated by Other/named allowances. */
 function computeTotals(src = {}) {
   const gross = computeGross(src);
   const pfApplicable = src.pfApplicable === undefined ? true : bool(src.pfApplicable);
   const pfAmount = pfApplicable ? round(src.pfAmount) : 0;
-  const professionalTax = calculateProfessionalTax(gross);
+  const professionalTax = calculateProfessionalTax(ptBaseOf(src));
   const totalDeductions = pfAmount + professionalTax + round(src.incomeTax) + round(src.otherDeductions);
   return { gross, professionalTax, totalDeductions, netSalary: gross - totalDeductions };
 }
@@ -106,8 +173,14 @@ function validate(input = {}, opts = {}) {
   v.pfApplicable = input.pfApplicable === undefined ? true : bool(input.pfApplicable);
   if (!v.pfApplicable) v.pfAmount = 0;   // no PF → force amount to 0
 
-  v.gross = computeGross(v);
-  v.professionalTax = calculateProfessionalTax(v.gross);   // auto — slab, never manual
+  // Additional (named) allowances — validated & de-duplicated. Reserved/standard
+  // names, blank-named amounts, invalid/negative amounts and duplicates are rejected.
+  const ca = normalizeCustomAllowances(input.customAllowances);
+  if (!ca.ok) errors.push(...ca.errors);
+  v.customAllowances = ca.value;
+
+  v.gross = computeGross(v);                                 // includes named allowances
+  v.professionalTax = calculateProfessionalTax(ptBaseOf(v)); // auto — slab on the PT base (never Other/named)
   v.status = ['active', 'superseded', 'draft', 'disabled'].includes(input.status) ? input.status : 'active';
   v.remarks = input.remarks != null ? String(input.remarks) : '';
   if (input.employeeName != null) v.employeeName = String(input.employeeName);
@@ -124,14 +197,20 @@ function toDataverse(value = {}) {
     else if (['status', 'remarks', 'employeeId', 'employeeName', 'effectiveFrom', 'createdBy'].includes(k)) body[col] = value[k] == null ? '' : String(value[k]);
     else body[col] = round(value[k]);   // integer amounts
   }
+  // Additional (named) allowances → JSON memo column. Serialized even when empty so
+  // clearing the list persists. Written only when the field was provided.
+  if (value.customAllowances !== undefined) {
+    body.hr_allowancesjson = JSON.stringify(Array.isArray(value.customAllowances) ? value.customAllowances : []);
+  }
   return body;
 }
 
 /** Raw Dataverse row → clean API object (with computed totals). */
 function shape(row = {}) {
+  const customAllowances = parseList(row.hr_allowancesjson).map((a) => ({ name: String((a && a.name) ?? '').trim(), amount: round(a && a.amount) }));
   const src = {
     basic: row.hr_basic, hra: row.hr_hra, special: row.hr_special, medical: row.hr_medical,
-    conveyance: row.hr_conveyance, otherAllowance: row.hr_otherallowance,
+    conveyance: row.hr_conveyance, otherAllowance: row.hr_otherallowance, customAllowances,
     pfApplicable: row.hr_pfapplicable, pfAmount: row.hr_pfamount,
     professionalTax: row.hr_professionaltax, incomeTax: row.hr_incometax, otherDeductions: row.hr_otherdeductions,
   };
@@ -143,6 +222,7 @@ function shape(row = {}) {
     effectiveFrom: (row.hr_effectivefrom || '').slice(0, 10),
     basic: round(row.hr_basic), hra: round(row.hr_hra), special: round(row.hr_special),
     medical: round(row.hr_medical), conveyance: round(row.hr_conveyance), otherAllowance: round(row.hr_otherallowance),
+    customAllowances,
     gross,
     pfApplicable: bool(row.hr_pfapplicable),
     pfAmount: bool(row.hr_pfapplicable) ? round(row.hr_pfamount) : 0,
@@ -156,13 +236,17 @@ function shape(row = {}) {
   };
 }
 
-// Column list for $select (logical names).
+// Column list for $select (logical names). The named-allowances column is kept
+// OPTIONAL (see OPTIONAL_SELECT) so a not-yet-provisioned column never breaks a read.
 const SELECT = [
   'hr_salarystructureid', 'hr_employeeid', 'hr_employeename', 'hr_effectivefrom',
   'hr_basic', 'hr_hra', 'hr_special', 'hr_medical', 'hr_conveyance', 'hr_otherallowance', 'hr_gross',
   'hr_pfapplicable', 'hr_pfamount', 'hr_professionaltax', 'hr_incometax', 'hr_otherdeductions',
   'hr_status', 'hr_remarks', 'hr_createdby', 'createdon', 'modifiedon',
 ].join(',');
+// Optional columns stripped-and-retried by getListOptional if absent — NEVER put these
+// in SELECT, or one missing column would fail (and null-out) every structure read.
+const OPTIONAL_SELECT = 'hr_allowancesjson';
 
 /**
  * The salary structure in effect for an employee AS OF a date — the latest
@@ -176,7 +260,7 @@ async function getEffectiveStructure(d365, employeeId, asOfDate) {
   const asOf = String(asOfDate || '').slice(0, 10);
   try {
     const { data } = await d365.getListOptional(ENTITY, {
-      select: SELECT,
+      select: SELECT, optionalSelect: OPTIONAL_SELECT,
       filter: `hr_employeeid eq ${q}${asOf ? ` and hr_effectivefrom le '${asOf}'` : ''}`,
       orderby: 'hr_effectivefrom desc,createdon desc', top: 1,
     });
@@ -201,7 +285,7 @@ async function getActiveStructure(d365, employeeId, asOfDate) {
   const asOf = String(asOfDate || '').slice(0, 10);
   try {
     const r = await d365.getListOptional(ENTITY, {
-      select: SELECT,
+      select: SELECT, optionalSelect: OPTIONAL_SELECT,
       filter: `hr_employeeid eq ${q}${asOf ? ` and hr_effectivefrom le '${asOf}'` : ''}`,
       orderby: 'hr_effectivefrom desc,createdon desc', top: 1,
     });
@@ -222,7 +306,7 @@ async function getActiveStructureStrict(d365, employeeId, asOfDate) {
   const q = `'${String(employeeId).replace(/'/g, "''")}'`;
   const asOf = String(asOfDate || '').slice(0, 10);
   const r = await d365.getListOptional(ENTITY, {
-    select: SELECT,
+    select: SELECT, optionalSelect: OPTIONAL_SELECT,
     filter: `hr_employeeid eq ${q}${asOf ? ` and hr_effectivefrom le '${asOf}'` : ''}`,
     orderby: 'hr_effectivefrom desc,createdon desc', top: 1,
   });
@@ -230,6 +314,7 @@ async function getActiveStructureStrict(d365, employeeId, asOfDate) {
 }
 
 module.exports = {
-  EARNING_FIELDS, DEDUCTION_FIELDS, TO_LOGICAL, SELECT,
-  computeGross, computeTotals, validate, toDataverse, shape, getEffectiveStructure, getActiveStructure, getActiveStructureStrict,
+  EARNING_FIELDS, DEDUCTION_FIELDS, PT_BASE_FIELDS, TO_LOGICAL, SELECT, OPTIONAL_SELECT,
+  computeGross, computeTotals, ptBaseOf, sumCustom, normalizeCustomAllowances, parseList,
+  validate, toDataverse, shape, getEffectiveStructure, getActiveStructure, getActiveStructureStrict,
 };

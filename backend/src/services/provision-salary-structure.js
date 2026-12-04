@@ -41,6 +41,7 @@ const COLUMNS = [
   int('hr_Medical', 'Medical Allowance'),
   int('hr_Conveyance', 'Conveyance Allowance'),
   int('hr_OtherAllowance', 'Other Allowance'),
+  memo('hr_AllowancesJson', 'Additional Allowances', 4000),   // JSON [{name, amount}] — named allowances (Bonus, Food, …)
   int('hr_Gross', 'Gross Salary'),
   str('hr_PFApplicable', 'PF Applicable', 10),
   int('hr_PFAmount', 'PF Amount'),

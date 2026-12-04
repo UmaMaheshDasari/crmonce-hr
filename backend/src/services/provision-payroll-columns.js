@@ -19,6 +19,10 @@ const str = (schema, display, maxLength = 40) => ({
   '@odata.type': 'Microsoft.Dynamics.CRM.StringAttributeMetadata',
   SchemaName: schema, MaxLength: maxLength, FormatName: { Value: 'Text' }, RequiredLevel: req(), DisplayName: label(display), Description: label(display),
 });
+const memo = (schema, display, maxLength = 4000) => ({
+  '@odata.type': 'Microsoft.Dynamics.CRM.MemoAttributeMetadata',
+  SchemaName: schema, MaxLength: maxLength, Format: 'Text', RequiredLevel: req(), DisplayName: label(display), Description: label(display),
+});
 
 const COLUMNS = [
   int('hr_Gross', 'Gross Salary'),
@@ -31,6 +35,7 @@ const COLUMNS = [
   int('hr_Special', 'Special Allowance'),
   int('hr_Medical', 'Medical Allowance'),
   int('hr_Conveyance', 'Conveyance Allowance'),
+  memo('hr_AllowancesJson', 'Itemised Allowances', 4000),   // JSON snapshot [{name, amount}] of named allowances paid this month
   // Itemised statutory deductions (from Payroll Settings / structure overrides).
   int('hr_PF', 'Provident Fund'),
   int('hr_ProfessionalTax', 'Professional Tax'),

@@ -42,7 +42,7 @@ const isReleased = (p) => String(p?.hr_status) === String(RELEASED_STATUS) || to
 // Base columns always present + computed/workflow columns that may not be
 // provisioned yet (selected/stored optionally so payroll works before migration).
 const BASE_SELECT = 'hr_hrpayrollid,hr_month,hr_year,hr_basic,hr_allowances,hr_deductions,hr_netpay,hr_status,hr_processeddate,_hr_hremployee_value';
-const OPT_SELECT = 'hr_gross,hr_overtime,hr_lop,hr_hourdeduction,hr_advance,hr_hra,hr_special,hr_medical,hr_conveyance,hr_pf,hr_professionaltax,hr_incometax,hr_presentdays,hr_absentdays,hr_workingdays,hr_paydays,hr_approvedby,hr_approveddate,hr_releasedby,hr_releaseddate,hr_emailsent,hr_emailsenttime,hr_locked,hr_lockedby,hr_lockeddate';
+const OPT_SELECT = 'hr_gross,hr_overtime,hr_lop,hr_hourdeduction,hr_advance,hr_hra,hr_special,hr_medical,hr_conveyance,hr_pf,hr_professionaltax,hr_incometax,hr_allowancesjson,hr_presentdays,hr_absentdays,hr_workingdays,hr_paydays,hr_approvedby,hr_approveddate,hr_releasedby,hr_releaseddate,hr_emailsent,hr_emailsenttime,hr_locked,hr_lockedby,hr_lockeddate';
 const OPT_FIELDS = OPT_SELECT.split(',');
 
 // create/update that retry WITHOUT the optional (computed/workflow) columns if
@@ -276,6 +276,10 @@ async function runGeneration({ month, year, employeeIds } = {}) {
         continue;
       }
       const earnings = { basic: structure.basic, hra: structure.hra, special: structure.special, medical: structure.medical, conveyance: structure.conveyance, otherAllowance: structure.otherAllowance };
+      // Named/additional allowances (Bonus, Food, …) — part of Gross, snapshotted onto
+      // the payroll row so the payslip shows each line and history stays immutable.
+      const extraAllowancesList = Array.isArray(structure.customAllowances) ? structure.customAllowances : [];
+      const extraAllowancesTotal = extraAllowancesList.reduce((s, a) => s + (Number(a && a.amount) || 0), 0);
       const overrides = { pfApplicable: structure.pfApplicable, pfAmount: structure.pfAmount, professionalTax: structure.professionalTax, incomeTax: structure.incomeTax, otherDeductions: structure.otherDeductions };
 
       const att = await computeMonthFacts(emp.hr_hremployeeid, month, year, settings);
@@ -311,8 +315,11 @@ async function runGeneration({ month, year, employeeIds } = {}) {
       // Professional Tax from the MASTER (state + gross + month). The resolved
       // amount is stored on the row, so this month's payslip is immutable even if
       // slabs change later.
-      const baseGross = ['basic', 'hra', 'special', 'medical', 'conveyance', 'otherAllowance'].reduce((s, k) => s + (Number(earnings[k]) || 0), 0);
-      const ptAmount = await ptMaster.getProfessionalTax(emp.hr_ptstate || settings.defaultPtState, baseGross, payrollDate);
+      // PT base = the fixed salary components (Basic + HRA + Special + Medical + Conveyance
+      // + Other Allowance). Business rule: named/additional allowances (Bonus, …) are
+      // occasional and must NOT inflate PT. (Overtime is also excluded.)
+      const ptBaseGross = ['basic', 'hra', 'special', 'medical', 'conveyance', 'otherAllowance'].reduce((s, k) => s + (Number(earnings[k]) || 0), 0);
+      const ptAmount = await ptMaster.getProfessionalTax(emp.hr_ptstate || settings.defaultPtState, ptBaseGross, payrollDate);
 
       // Collect this employee's warnings (attendance/leave/PT/working-days).
       for (const w of att.warnings) warnings.push({ employeeId: emp.hr_hremployeeid, employeeName: emp.hr_hremployee1, ...w });
@@ -320,7 +327,7 @@ async function runGeneration({ month, year, employeeIds } = {}) {
 
       // The one engine: Gross − PF − PT − TDS − LOP − Hour-Shortage − Advance − Other = Net.
       const c = computePayrollEngine({
-        earnings, settings, overrides, advance: advanceRecovery, professionalTax: ptAmount,
+        earnings, extraAllowances: extraAllowancesTotal, settings, overrides, advance: advanceRecovery, professionalTax: ptAmount,
         attendance: { salaryWorkingDays: att.workingDays, lopDays: lopDaysForEngine, calendarDays: att.calendarDays, overtimeHours: att.overtimeHours },
         hourShortageDeduction,
       });
@@ -329,6 +336,8 @@ async function runGeneration({ month, year, employeeIds } = {}) {
         hr_month: month, hr_year: year,
         hr_basic: round2(c.basic), hr_hra: c.hra, hr_special: c.special, hr_medical: c.medical, hr_conveyance: c.conveyance,
         hr_allowances: round2(c.otherAllowance), hr_overtime: c.overtimePay, hr_gross: c.gross,
+        // Snapshot of the named/additional allowances paid this month (immutable on the row).
+        hr_allowancesjson: JSON.stringify(extraAllowancesList.map((a) => ({ name: String((a && a.name) ?? '').trim(), amount: Number(a && a.amount) || 0 }))),
         hr_pf: c.pf, hr_professionaltax: c.professionalTax, hr_incometax: c.incomeTax,
         hr_lop: c.lop, hr_hourdeduction: round2(c.hourShortageDeduction), hr_advance: c.advance, hr_deductions: c.otherDeductions,
         hr_netpay: c.netSalary,
