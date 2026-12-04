@@ -61,7 +61,7 @@ const fullDayExpected = () => policy.attendance.fullDayExpectedHours();
  * @param {{workingDays:number, approvedLeaveHours:number, approvedAdjustmentHours:number,
  *          absentDays:number, presentWorkedHours:number, halfWorkedHours:number, fullDayExpected?:number}} p
  */
-function computeMonthlySummary({ workingDays = 0, approvedLeaveHours = 0, approvedAdjustmentHours = 0, absentDays = 0, presentWorkedHours = 0, halfWorkedHours = 0, incompleteDays = 0, incompleteSurplusHours = 0, incompleteFirmShortageHours = 0, fullDayExpected = 9 } = {}) {
+function computeMonthlySummary({ workingDays = 0, approvedLeaveHours = 0, approvedAdjustmentHours = 0, absentDays = 0, presentWorkedHours = 0, halfWorkedHours = 0, incompleteDays = 0, incompleteSurplusHours = 0, incompleteFirmShortageHours = 0, halfDayFirmDays = 0, halfDayFirmShortageHours = 0, fullDayExpected = 9 } = {}) {
   const fd = num(fullDayExpected) || 9;
   const baseRequiredHours = round2(num(workingDays) * fd);
   // INCOMPLETE (missing-punch) days are pulled OUT of the OT-poolable requirement (like absent
@@ -69,14 +69,17 @@ function computeMonthlySummary({ workingDays = 0, approvedLeaveHours = 0, approv
   // is FIRM — added below and only ever resolved by an approved correction). Their genuine
   // SURPLUS (worked beyond required) still flows into totalWorkedHours, so an employee who worked
   // a long/OT day with a missing punch is not broken — their extra hours still cover other days.
-  const finalRequiredHours = Math.max(0, round2(baseRequiredHours - num(approvedLeaveHours) - num(approvedAdjustmentHours) - num(absentDays) * fd - num(incompleteDays) * fd));
+  // HALF-DAY FIRM days (worked < half-day threshold, NO approved leave/early-logout/hour-adjustment)
+  // are handled IDENTICALLY to incomplete days: pulled out of the poolable requirement, their
+  // remaining hours (fd − worked) become a FIRM shortage that OT can never absorb (§Scenario 2).
+  const finalRequiredHours = Math.max(0, round2(baseRequiredHours - num(approvedLeaveHours) - num(approvedAdjustmentHours) - num(absentDays) * fd - num(incompleteDays) * fd - num(halfDayFirmDays) * fd));
   const totalWorkedHours = round2(num(presentWorkedHours) + num(halfWorkedHours) + num(incompleteSurplusHours));
   const monthlyDifference = round2(totalWorkedHours - finalRequiredHours);
-  // Pool shortage = complete-day shortfall after OT/surplus. Firm incomplete shortage is added
-  // on top and is never reducible by OT. Total = the employee-explainable LOP hours.
+  // Pool shortage = complete-day shortfall after OT/surplus. Firm incomplete + firm half-day
+  // shortages are added on top and are never reducible by OT. Total = employee-explainable LOP hours.
   const poolShortageHours = monthlyDifference < 0 ? round2(-monthlyDifference) : 0;
-  const shortageHours = round2(poolShortageHours + num(incompleteFirmShortageHours));
-  return { baseRequiredHours, approvedLeaveHours: round2(approvedLeaveHours), approvedAdjustmentHours: round2(approvedAdjustmentHours), finalRequiredHours, totalWorkedHours, monthlyDifference, poolShortageHours, incompleteFirmShortageHours: round2(incompleteFirmShortageHours), shortageHours };
+  const shortageHours = round2(poolShortageHours + num(incompleteFirmShortageHours) + num(halfDayFirmShortageHours));
+  return { baseRequiredHours, approvedLeaveHours: round2(approvedLeaveHours), approvedAdjustmentHours: round2(approvedAdjustmentHours), finalRequiredHours, totalWorkedHours, monthlyDifference, poolShortageHours, incompleteFirmShortageHours: round2(incompleteFirmShortageHours), halfDayFirmShortageHours: round2(halfDayFirmShortageHours), shortageHours };
 }
 
 /** First-ever attendance date (min hr_date) — clamps the month so days before an
@@ -166,11 +169,16 @@ async function buildMonthlyBalance({ employeeId, year, month } = {}) {
   const nowMin = (() => { const [h, mi] = String(time.istHHMM() || '00:00').split(':').map(Number); return (h || 0) * 60 + (mi || 0); })();
 
   const fd = fullDayExpected();   // 9 (configurable via Company Settings)
+  const hdMin = policy.attendance.halfDayMinHours();   // 5 — below this a Half Day is firm-deducted (no OT pooling)
   let workingDays = 0, presentDays = 0, presentWorkedHours = 0, halfDays = 0, halfWorkedHours = 0;
   let absentDays = 0, approvedLeaveDays = 0, approvedLeaveHours = 0, approvedAdjustmentHours = 0, adjustedDays = 0;
   // Missing-punch (incomplete) days: tracked SEPARATELY from the OT pool. Confirmed hours cover
   // only their own required (firm shortfall never OT-covered); surplus stays poolable.
   let incompleteDays = 0, incompleteConfirmedHours = 0, incompleteFirmShortageHours = 0, incompleteSurplusHours = 0;
+  // Half-Day FIRM days: worked < half-day threshold (hdMin) with NO approved leave/early-logout/
+  // hour-adjustment → the remaining hours (fd − worked) are a FIRM shortage, never OT-poolable
+  // (§Scenario 2). Tracked separately (like incomplete) so they are not double-counted.
+  let halfDayFirmDays = 0, halfDayFirmWorkedHours = 0, halfDayFirmShortageHours = 0;
   let approvedHourAdjustmentHours = 0, approvedEarlyLogoutHours = 0;   // breakdown of the reduction (display)
   const end = new Date(`${capTo}T00:00:00Z`);
   for (let d = new Date(`${effFrom}T00:00:00Z`); d <= end; d.setUTCDate(d.getUTCDate() + 1)) {
@@ -225,6 +233,21 @@ async function buildMonthlyBalance({ employeeId, year, month } = {}) {
         continue;   // never enters the poolable required/worked totals
       }
 
+      // §Scenario 2 — Half Day worked below the threshold (hdMin) with NO applicable approved
+      // leave/permission. Approved leave already excused the day (continue above); an approved
+      // Early-Logout/Hour-Adjustment makes combined>0 → §Scenario 1 (stays OT-poolable below).
+      // Here combined===0 AND worked < hdMin: the remaining hours (fd − worked) are a FIRM
+      // shortage the monthly OT pool can NEVER absorb — pulled out of the poolable totals so the
+      // same hours are never both pooled and firm-deducted (safeguards 7 & 8).
+      if (worked.status === 'half_day' && combined === 0 && num(worked.effectiveHours) < hdMin) {
+        const confirmed = num(worked.effectiveHours);
+        halfDays++;                                                  // DISPLAY count unchanged
+        halfDayFirmDays++;
+        halfDayFirmWorkedHours = round2(halfDayFirmWorkedHours + confirmed);
+        halfDayFirmShortageHours = round2(halfDayFirmShortageHours + Math.max(0, round2(fd - confirmed)));
+        continue;                                                    // excluded from the poolable required/worked totals
+      }
+
       if (combined > 0) {
         approvedAdjustmentHours = round2(approvedAdjustmentHours + combined);   // feeds Final Required
         approvedHourAdjustmentHours = round2(approvedHourAdjustmentHours + cur.adj);
@@ -232,18 +255,21 @@ async function buildMonthlyBalance({ employeeId, year, month } = {}) {
         adjustedDays++;
       }
       if (worked.status === 'present') { presentDays++; presentWorkedHours += num(worked.effectiveHours); }
-      else { halfDays++; halfWorkedHours += num(worked.effectiveHours); }   // half_day
+      else { halfDays++; halfWorkedHours += num(worked.effectiveHours); }   // half_day (≥ hdMin, or with an approved adjustment)
     } else {
       absentDays++;   // scheduled working day, no punch, no approved leave → day-based LOP (separate)
     }
   }
 
-  const summary = computeMonthlySummary({ workingDays, approvedLeaveHours, approvedAdjustmentHours, absentDays, presentWorkedHours, halfWorkedHours, incompleteDays, incompleteSurplusHours, incompleteFirmShortageHours, fullDayExpected: fd });
+  const summary = computeMonthlySummary({ workingDays, approvedLeaveHours, approvedAdjustmentHours, absentDays, presentWorkedHours, halfWorkedHours, incompleteDays, incompleteSurplusHours, incompleteFirmShortageHours, halfDayFirmDays, halfDayFirmShortageHours, fullDayExpected: fd });
   return {
     year: y, month: m,
     workingDays,
     presentDays, presentWorkedHours: round2(presentWorkedHours),
-    halfDays, halfWorkedHours: round2(halfWorkedHours),
+    // DISPLAY half-day worked hours include the firm (<hdMin, no-permission) half-days too, so
+    // reports stay consistent; only the POOLABLE half-day hours were passed to the summary above.
+    halfDays, halfWorkedHours: round2(halfWorkedHours + halfDayFirmWorkedHours),
+    halfDayFirmDays, halfDayFirmWorkedHours: round2(halfDayFirmWorkedHours), halfDayFirmShortageHours: round2(halfDayFirmShortageHours),
     // Missing-punch days: confirmed hours + FIRM shortfall (not OT-covered) + poolable surplus.
     incompleteDays, incompleteConfirmedHours: round2(incompleteConfirmedHours),
     incompleteSurplusHours: round2(incompleteSurplusHours),
