@@ -115,7 +115,7 @@ async function fetchPayroll(year, month) {
   if (m !== null) clauses.push(`hr_month eq ${m}`);
   const res = await d365.getListOptional(PAYROLL, {
     select: 'hr_hrpayrollid,hr_month,hr_year,hr_basic,hr_allowances,hr_deductions,hr_netpay,hr_status,_hr_hremployee_value',
-    optionalSelect: 'hr_gross,hr_overtime,hr_lop,hr_hourdeduction,hr_presentdays,hr_absentdays,hr_workingdays,hr_paydays,hr_approvedby,hr_releasedby',
+    optionalSelect: 'hr_gross,hr_overtime,hr_lop,hr_hourdeduction,hr_allowancesjson,hr_presentdays,hr_absentdays,hr_workingdays,hr_paydays,hr_approvedby,hr_releasedby',
     filter: clauses.length ? clauses.join(' and ') : undefined,
     orderby: 'hr_year desc,hr_month desc', top: 5000,
   });
@@ -130,7 +130,7 @@ async function fetchPayroll(year, month) {
 // the latest active revision effective on/before asOf, else the latest active revision.
 async function activeStructureMap(asOf) {
   const res = await d365.getListOptional(E.salaryStructure, {
-    select: salaryStructureSvc.SELECT,
+    select: salaryStructureSvc.SELECT, optionalSelect: salaryStructureSvc.OPTIONAL_SELECT,
     filter: `hr_status eq 'active'`,
     orderby: 'hr_effectivefrom desc,createdon desc', top: 5000,
   });
@@ -168,7 +168,7 @@ async function buildReport(type, { year, month } = {}) {
     ];
     const shapeRow = (r) => ({
       eid: ids.get(r._hr_hremployee_value)?.id || '—', emp: nameOf(r), month: MONTHS[r.hr_month] || r.hr_month, year: r.hr_year,
-      basic: r.hr_basic || 0, allow: r.hr_allowances || 0, ot: r.hr_overtime || 0,
+      basic: r.hr_basic || 0, allow: (Number(r.hr_allowances) || 0) + salaryStructureSvc.sumCustom(r.hr_allowancesjson), ot: r.hr_overtime || 0,
       gross: grossOf(r),
       // TOTAL deductions (PF+PT+TDS+LOP+hour-shortage+advance+other) = Gross − Net, NOT the
       // hr_deductions "Other" bucket which is ₹0 for most employees.
@@ -197,7 +197,7 @@ async function buildReport(type, { year, month } = {}) {
       const base = { eid: empId(e) || '—', name: e.hr_hremployee1, dept: e.hr_department || '—', desig: e.hr_designation || '—' };
       const s = structures.get(e.hr_hremployeeid);
       if (s) {
-        const allow = s.hra + s.special + s.medical + s.conveyance + s.otherAllowance;
+        const allow = s.hra + s.special + s.medical + s.conveyance + s.otherAllowance + salaryStructureSvc.sumCustom(s.customAllowances);
         ws.addRow({ ...base, basic: s.basic, allow, ded: s.totalDeductions, gross: s.gross, net: s.netSalary });
       } else {
         // Flag clearly — no misleading ₹0 when no structure is assigned.

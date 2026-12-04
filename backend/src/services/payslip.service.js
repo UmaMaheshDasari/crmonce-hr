@@ -39,6 +39,17 @@ function numberToWords(num) {
   return w.trim();
 }
 
+// Parse the row's named-allowance snapshot (JSON string | array | null) → [{name, amount}].
+// Never throws; drops entries without a name or with a non-positive amount.
+function parseAllowancesJson(v) {
+  let arr = v;
+  if (typeof v === 'string') { try { arr = JSON.parse(v); } catch { return []; } }
+  if (!Array.isArray(arr)) return [];
+  return arr
+    .map((a) => ({ name: String((a && a.name) ?? '').trim(), amount: Number(a && a.amount) || 0 }))
+    .filter((a) => a.name && a.amount > 0);
+}
+
 // ── palette (white / light-gray / royal blue) ──
 const C = { blue: '#2563EB', dark: '#0f172a', gray: '#64748b', border: '#e5e7eb', head: '#f1f5f9', light: '#f8fafc' };
 
@@ -64,11 +75,17 @@ function computeFigures(p = {}) {
   const conveyance = Number(p.hr_conveyance) || 0;
   const allowances = Number(p.hr_allowances) || 0;   // "Other Allowances" bucket
   const overtime = Number(p.hr_overtime) || 0;
-  const gross = basic + hra + special + medical + conveyance + allowances + overtime;
+  // Named/additional allowances (Bonus, Food, …) snapshotted on the row — each is its
+  // own earning line and counts toward Gross, but NEVER toward the PT base.
+  const namedAllowances = parseAllowancesJson(p.hr_allowancesjson);
+  const namedTotal = namedAllowances.reduce((s, a) => s + (Number(a.amount) || 0), 0);
+  const gross = basic + hra + special + medical + conveyance + allowances + overtime + namedTotal;
 
   const pf = Number(p.hr_pf) || 0;
-  // Professional Tax is ALWAYS shown from the slab on the base gross (the six
-  // salary components, excluding overtime) — never a stale stored value.
+  // Professional Tax base = the fixed salary components (Basic + HRA + Special + Medical
+  // + Conveyance + Other Allowance). Business rule: named/additional allowances (Bonus,
+  // …) and overtime never inflate PT. Used only for the legacy slab fallback; a stored
+  // PT always wins.
   const ptBase = basic + hra + special + medical + conveyance + allowances;
   // Professional Tax = the amount STORED at generation (resolved from the PT Master
   // for that month/state) → historical payslips are immutable. Falls back to the
@@ -91,6 +108,7 @@ function computeFigures(p = {}) {
   const earnings = [
     ['Basic', basic], ['House Rent Allowance (HRA)', hra], ['Special Allowance', special],
     ['Medical Allowance', medical], ['Conveyance', conveyance], ['Other Allowances', allowances + overtime],
+    ...namedAllowances.map((a) => [String(a.name || 'Allowance'), Number(a.amount) || 0]),
   ].filter(([, amt]) => amt > 0);
   const deductionRows = [
     ['Provident Fund (PF)', pf], ['Professional Tax', professionalTax],

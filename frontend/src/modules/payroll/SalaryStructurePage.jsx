@@ -1,7 +1,7 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { salaryStructureApi, employeeApi } from '../../api/endpoints';
+import { salaryStructureApi, employeeApi, payrollSettingsApi } from '../../api/endpoints';
 import {
   BanknotesIcon, PlusIcon, XMarkIcon, PencilSquareIcon, TrashIcon,
   ClockIcon, CheckBadgeIcon, ArrowTrendingUpIcon, UserCircleIcon,
@@ -25,6 +25,13 @@ const EARNINGS = [
 const DEDUCTIONS = [
   ['incomeTax', 'Income Tax (TDS)'], ['otherDeductions', 'Other Deductions'],
 ];
+// Named allowances whose value already has a dedicated field above — a Settings-seeded
+// "Additional Allowance" must not duplicate these (kept lower-case for comparison).
+const RESERVED_ALLOWANCE_NAMES = new Set([
+  'basic', 'basic salary', 'hra', 'house rent allowance', 'house rent allowance (hra)',
+  'special allowance', 'medical allowance', 'conveyance', 'conveyance allowance',
+  'other allowance', 'other allowances', 'gross', 'overtime',
+]);
 const STATUS_BADGE = {
   active: 'bg-emerald-50 text-emerald-700 ring-emerald-600/20',
   superseded: 'bg-gray-100 text-gray-500 ring-gray-500/10',
@@ -55,12 +62,40 @@ function SalaryFormModal({ record, employees, onClose }) {
     },
   });
 
+  // Additional (named) allowances — Bonus, Food, Internet, … Stored per revision.
+  // On EDIT we load the record's list; on CREATE we seed from Settings → Default
+  // Allowances (names only, amount 0), excluding the ones with a dedicated field.
+  const [extras, setExtras] = useState(
+    Array.isArray(record?.customAllowances) ? record.customAllowances.map((a) => ({ name: a.name || '', amount: a.amount ?? 0 })) : []
+  );
+  const [seeded, setSeeded] = useState(isEdit);   // edit mode needs no seeding
+  const { data: settingsRes } = useQuery({
+    queryKey: ['payroll-settings'], queryFn: () => payrollSettingsApi.get(), enabled: !isEdit && !seeded,
+  });
+  useEffect(() => {
+    if (seeded || isEdit) return;
+    const list = settingsRes?.data?.resolved?.defaultAllowances;
+    if (!Array.isArray(list)) return;
+    const seededRows = list
+      .filter((a) => a && a.name && !RESERVED_ALLOWANCE_NAMES.has(String(a.name).trim().toLowerCase()))
+      .map((a) => ({ name: String(a.name).trim(), amount: 0 }));
+    if (seededRows.length) setExtras(seededRows);
+    setSeeded(true);
+  }, [settingsRes, seeded, isEdit]);
+
+  const addExtra = () => setExtras((xs) => [...xs, { name: '', amount: 0 }]);
+  const updateExtra = (i, patch) => setExtras((xs) => xs.map((x, j) => (j === i ? { ...x, ...patch } : x)));
+  const removeExtra = (i) => setExtras((xs) => xs.filter((_, j) => j !== i));
+
   const w = watch();
   const n = (v) => Number(v) || 0;
-  const gross = EARNINGS.reduce((s, [k]) => s + n(w[k]), 0);
+  const extrasTotal = extras.reduce((s, e) => s + n(e.amount), 0);
+  const fixedGross = EARNINGS.reduce((s, [k]) => s + n(w[k]), 0);   // the six fixed components
+  const gross = fixedGross + extrasTotal;
   const pfApplicable = !!w.pfApplicable;
-  // Professional Tax is auto-derived from the slab — read-only, recalculated live.
-  const professionalTax = calculateProfessionalTax(gross);
+  // Professional Tax is charged on the fixed salary (Basic + regular allowances), NOT on
+  // named/additional allowances (Bonus, …). Read-only, recalculated live.
+  const professionalTax = calculateProfessionalTax(fixedGross);
   const totalDeductions = (pfApplicable ? n(w.pfAmount) : 0) + professionalTax + n(w.incomeTax) + n(w.otherDeductions);
   const net = gross - totalDeductions;
 
@@ -77,7 +112,15 @@ function SalaryFormModal({ record, employees, onClose }) {
 
   // pfApplicable is driven by the toggle (setValue), so read it from the form
   // state at submit time — never rely on it being a registered <input>.
-  const onSubmit = (values) => mutation.mutate({ ...values, pfApplicable: !!watch('pfApplicable'), professionalTax });
+  const onSubmit = (values) => mutation.mutate({
+    ...values,
+    pfApplicable: !!watch('pfApplicable'),
+    professionalTax,
+    // Drop blank placeholder rows; backend re-validates (duplicates / reserved names / amounts).
+    customAllowances: extras
+      .map((e) => ({ name: String(e.name || '').trim(), amount: Number(e.amount) || 0 }))
+      .filter((e) => e.name || e.amount),
+  });
 
   // Inline render fn (NOT a nested component) so uncontrolled inputs keep focus
   // across re-renders triggered by watch().
@@ -133,6 +176,43 @@ function SalaryFormModal({ record, employees, onClose }) {
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               {EARNINGS.map(([k, label, req]) => field(k, label, req))}
             </div>
+
+            {/* Additional (named) allowances — Bonus, Food, … included in Gross, NOT in PT */}
+            <div className="mt-4 rounded-xl border border-gray-200 bg-gray-50/60 p-3">
+              <div className="flex items-center justify-between mb-2">
+                <div>
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-gray-500">Additional Allowances</h4>
+                  <p className="text-[11px] text-gray-400">Named allowances (e.g. Bonus). Counted in Gross, but Professional Tax is NOT charged on them (occasional pay).</p>
+                </div>
+                <button type="button" onClick={addExtra}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-indigo-600 hover:text-indigo-800 hover:bg-indigo-50 rounded-lg transition-colors">
+                  <PlusIcon className="w-4 h-4" /> Add Allowance
+                </button>
+              </div>
+              {extras.length === 0 ? (
+                <p className="text-xs text-gray-400 py-1">No additional allowances. Click "Add Allowance" to add one (e.g. Bonus).</p>
+              ) : (
+                <div className="space-y-2">
+                  {extras.map((ex, i) => (
+                    <div key={i} className="flex items-center gap-2">
+                      <input type="text" value={ex.name} onChange={(e) => updateExtra(i, { name: e.target.value })}
+                        placeholder="Allowance name (e.g. Bonus)"
+                        className="flex-1 h-9 px-3 bg-white border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400" />
+                      <div className="relative w-36">
+                        <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm text-gray-400 pointer-events-none">₹</span>
+                        <input type="number" min="0" step="1" value={ex.amount}
+                          onChange={(e) => updateExtra(i, { amount: e.target.value })}
+                          className="w-full h-9 pl-7 pr-3 bg-white border border-gray-200 rounded-lg text-sm text-right focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400" />
+                      </div>
+                      <button type="button" onClick={() => removeExtra(i)} title="Remove"
+                        className="p-2 text-gray-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors">
+                        <XMarkIcon className="w-4 h-4" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
 
           {/* Deductions */}
@@ -152,13 +232,13 @@ function SalaryFormModal({ record, employees, onClose }) {
                 <label className="block text-xs font-semibold text-gray-600">Professional Tax <span className="text-[10px] font-medium text-indigo-500">(auto)</span></label>
                 <div className="relative">
                   <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm text-gray-400 pointer-events-none">₹</span>
-                  <input type="text" readOnly tabIndex={-1} value={professionalTax.toLocaleString('en-IN')} title="Auto-calculated from Gross Salary (slab)"
+                  <input type="text" readOnly tabIndex={-1} value={professionalTax.toLocaleString('en-IN')} title="Auto-calculated from the fixed salary (excludes Bonus / additional allowances)"
                     className="w-full h-10 pl-7 pr-3 bg-gray-100 border border-gray-200 rounded-lg text-sm text-right text-gray-700 cursor-not-allowed" />
                 </div>
               </div>
               {DEDUCTIONS.map(([k, label]) => field(k, label))}
             </div>
-            <p className="text-[11px] text-gray-400 mt-1.5">Professional Tax is set automatically: ₹0 up to ₹15,000 · ₹150 for ₹15,001–₹20,000 · ₹200 above ₹20,000.</p>
+            <p className="text-[11px] text-gray-400 mt-1.5">Professional Tax is set automatically from the fixed salary — <span className="font-medium">excluding Bonus / additional allowances</span> (slab): ₹0 up to ₹15,000 · ₹150 for ₹15,001–₹20,000 · ₹200 above ₹20,000.</p>
           </div>
 
           {/* Live totals */}

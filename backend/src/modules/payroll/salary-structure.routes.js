@@ -69,7 +69,7 @@ async function enrich(rows) {
 async function loadHistory(employeeId) {
   const q = `'${String(employeeId).replace(/'/g, "''")}'`;
   const { data } = await d365.getListOptional(ENTITY, {
-    select: svc.SELECT, filter: `hr_employeeid eq ${q}`, orderby: 'hr_effectivefrom desc,createdon desc',
+    select: svc.SELECT, optionalSelect: svc.OPTIONAL_SELECT, filter: `hr_employeeid eq ${q}`, orderby: 'hr_effectivefrom desc,createdon desc',
   });
   return (data || []).map(svc.shape);
 }
@@ -105,7 +105,7 @@ router.get('/', blockEmployees, async (req, res, next) => {
     if (req.query.status) filters.push(`hr_status eq '${String(req.query.status).replace(/'/g, "''")}'`);
 
     const result = await d365.getListOptional(ENTITY, {
-      select: svc.SELECT, filter: filters.join(' and ') || undefined, orderby: 'hr_effectivefrom desc,createdon desc',
+      select: svc.SELECT, optionalSelect: svc.OPTIONAL_SELECT, filter: filters.join(' and ') || undefined, orderby: 'hr_effectivefrom desc,createdon desc',
     });
     const rows = await enrich((result.data || []).map(svc.shape));
     res.json({ data: rows, count: rows.length });
@@ -131,7 +131,7 @@ router.get('/employee/:employeeId', blockEmployees, async (req, res, next) => {
 // ── GET /:id  — a single revision ──
 router.get('/:id', blockEmployees, async (req, res, next) => {
   try {
-    const row = await d365.getByIdOptional(ENTITY, req.params.id, { select: svc.SELECT });
+    const row = await d365.getByIdOptional(ENTITY, req.params.id, { select: svc.SELECT, optionalSelect: svc.OPTIONAL_SELECT });
     const shaped = svc.shape(row);
     if (!HR_ROLES.includes(req.user.role) && shaped.employeeId !== req.user.id) return res.status(403).json({ error: 'Access denied' });
     await enrich([shaped]);
@@ -212,7 +212,9 @@ router.patch('/:id/enable', requireAnyPermission('salary.edit'), async (req, res
 // ── PATCH /:id  — correct an existing revision (HR / Super Admin). Recomputes Gross. ──
 router.patch('/:id', requireAnyPermission('salary.edit'), async (req, res, next) => {
   try {
-    const current = svc.shape(await d365.getByIdOptional(ENTITY, req.params.id, { select: svc.SELECT }));
+    // Load WITH the optional named-allowances column so a patch that doesn't touch them
+    // preserves the stored list (merge below) instead of wiping it to [].
+    const current = svc.shape(await d365.getByIdOptional(ENTITY, req.params.id, { select: svc.SELECT, optionalSelect: svc.OPTIONAL_SELECT }));
     // Merge the patch over the current revision, then validate the whole thing.
     const merged = { ...current, ...req.body, employeeId: current.employeeId };
     const { ok, errors, value } = svc.validate(merged, { requireEmployee: false });
@@ -231,7 +233,7 @@ router.patch('/:id', requireAnyPermission('salary.edit'), async (req, res, next)
     delete body.hr_employeeid;   // never move a revision to another employee
     const updated = await writeWithRepair(() => d365.update(ENTITY, req.params.id, body));
     await resequence(current.employeeId, global.logger);
-    const shaped = svc.shape(updated || (await d365.getByIdOptional(ENTITY, req.params.id, { select: svc.SELECT })));
+    const shaped = svc.shape(updated || (await d365.getByIdOptional(ENTITY, req.params.id, { select: svc.SELECT, optionalSelect: svc.OPTIONAL_SELECT })));
     await enrich([shaped]);
     res.json(shaped);
   } catch (err) {
