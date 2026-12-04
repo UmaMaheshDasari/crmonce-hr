@@ -75,7 +75,7 @@ after(() => { server?.close(); });
 beforeEach(() => {
   calls = []; created = []; updates = []; payrollRows = []; payrollById = {};
   saved = {
-    gl: d365.getListOptional, gb: d365.getByIdOptional, g: d365.getList, ga: d365.getAll, c: d365.create, u: d365.update,
+    gl: d365.getListOptional, gb: d365.getByIdOptional, glr: d365.getListResilient, gbr: d365.getByIdResilient, g: d365.getList, ga: d365.getAll, c: d365.create, u: d365.update,
     ps: payrollSettings.getResolved, slabs: ptMaster.loadActiveSlabs, pt: ptMaster.getProfessionalTax,
     st: salaryStructure.getActiveStructure, sts: salaryStructure.getActiveStructureStrict, adv: advanceService.applyMonthlyRecovery,
     split: leaveEngine.splitMonthLeave, bal: leaveEngine.getBalance, pend: leaveEngine.pendingMonthDays,
@@ -101,6 +101,10 @@ beforeEach(() => {
     if (entity === E.employee) return { hr_hremployeeid: id, hr_hremployee1: 'Test Emp', hr_email: 'emp@test.com', hr_department: 'Eng', hr_designation: 'Dev' };
     return {};
   };
+  // The payroll routes now use the per-column resilient readers — point them at the same
+  // stubs so the test doubles intercept them too (behaviour is identical for canned data).
+  d365.getListResilient = (entity, params) => d365.getListOptional(entity, params);
+  d365.getByIdResilient = (entity, id, params) => d365.getByIdOptional(entity, id, params);
   d365.getList = async () => ({ data: [] });   // attendance: none this month (warning only)
   // Bulk month-release pages through getAll — emulate it over payrollRows (month filter only).
   d365.getAll = async (entity, params) => {
@@ -131,7 +135,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  Object.assign(d365, { getListOptional: saved.gl, getByIdOptional: saved.gb, getList: saved.g, getAll: saved.ga, create: saved.c, update: saved.u });
+  Object.assign(d365, { getListOptional: saved.gl, getByIdOptional: saved.gb, getListResilient: saved.glr, getByIdResilient: saved.gbr, getList: saved.g, getAll: saved.ga, create: saved.c, update: saved.u });
   payrollSettings.getResolved = saved.ps;
   ptMaster.loadActiveSlabs = saved.slabs; ptMaster.getProfessionalTax = saved.pt;
   salaryStructure.getActiveStructure = saved.st;
