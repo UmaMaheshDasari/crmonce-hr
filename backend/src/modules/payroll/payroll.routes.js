@@ -305,7 +305,11 @@ async function runGeneration({ month, year, employeeIds } = {}) {
       const earnings = { basic: structure.basic, hra: structure.hra, special: structure.special, medical: structure.medical, conveyance: structure.conveyance, otherAllowance: structure.otherAllowance };
       // Named/additional allowances (Bonus, Food, …) — part of Gross, snapshotted onto
       // the payroll row so the payslip shows each line and history stays immutable.
-      const extraAllowancesList = Array.isArray(structure.customAllowances) ? structure.customAllowances : [];
+      // Named allowances applicable to THIS payroll period: recurring ones every month, plus
+      // any one-time (month/year-scoped) bonus whose period matches — so a one-time bonus lands
+      // in exactly its month and never recurs.
+      const extraAllowancesList = (Array.isArray(structure.customAllowances) ? structure.customAllowances : [])
+        .filter((a) => salaryStructure.appliesToPeriod(a, month, year));
       const extraAllowancesTotal = extraAllowancesList.reduce((s, a) => s + (Number(a && a.amount) || 0), 0);
       const overrides = { pfApplicable: structure.pfApplicable, pfAmount: structure.pfAmount, professionalTax: structure.professionalTax, incomeTax: structure.incomeTax, otherDeductions: structure.otherDeductions };
 

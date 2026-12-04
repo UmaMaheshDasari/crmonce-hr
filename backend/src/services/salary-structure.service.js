@@ -53,8 +53,23 @@ function parseList(v) {
   try { const p = JSON.parse(v); return Array.isArray(p) ? p : []; } catch { return []; }
 }
 
-/** Σ amounts of a custom-allowance list (accepts array or stored JSON). */
-function sumCustom(list) { return parseList(list).reduce((s, a) => s + round(a && a.amount), 0); }
+/** True when an entry is a ONE-TIME allowance scoped to a specific month+year (e.g. a
+ *  Diwali bonus). A recurring allowance (Food/Internet/…) has no month/year. */
+function isOneTime(a) {
+  const m = Number(a && a.month), y = Number(a && a.year);
+  return Number.isInteger(m) && m >= 1 && m <= 12 && Number.isInteger(y) && y > 0;
+}
+
+/** Does a custom-allowance entry apply to a given payroll (month, year)? Recurring entries
+ *  apply every month; one-time entries apply ONLY to their exact month+year. */
+function appliesToPeriod(a, month, year) {
+  if (!isOneTime(a)) return true;
+  return Number(a.month) === Number(month) && Number(a.year) === Number(year);
+}
+
+/** Σ amounts of the RECURRING custom allowances only (one-time entries are excluded — they
+ *  belong to a single month's payroll, not the standing structure Gross / LOP rate base). */
+function sumCustom(list) { return parseList(list).reduce((s, a) => s + (isOneTime(a) ? 0 : round(a && a.amount)), 0); }
 
 /**
  * Validate + normalize the additional-allowances input. Rejects duplicate names
@@ -75,13 +90,25 @@ function normalizeCustomAllowances(input) {
     // only an error when a POSITIVE amount was entered without a name.
     if (!name) { if (Number(rawAmt) > 0) errors.push('An additional allowance has an amount but no name.'); continue; }
     if (name.length > MAX_ALLOWANCE_NAME) { errors.push(`Allowance name is too long (max ${MAX_ALLOWANCE_NAME} characters).`); continue; }
-    const key = name.toLowerCase();
-    if (RESERVED_ALLOWANCE_NAMES.has(key)) { errors.push(`"${name}" is a standard component — use its own field, not an additional allowance.`); continue; }
-    if (seen.has(key)) { errors.push(`Duplicate allowance name "${name}".`); continue; }
+    if (RESERVED_ALLOWANCE_NAMES.has(name.toLowerCase())) { errors.push(`"${name}" is a standard component — use its own field, not an additional allowance.`); continue; }
+    // Optional one-time scope: BOTH month (1–12) and year, or NEITHER (recurring every month).
+    const hasM = raw.month !== undefined && raw.month !== null && raw.month !== '';
+    const hasY = raw.year !== undefined && raw.year !== null && raw.year !== '';
+    let month, year;
+    if (hasM || hasY) {
+      if (!(hasM && hasY)) { errors.push(`Allowance "${name}": set BOTH month and year for a one-time allowance, or leave both blank for a recurring one.`); continue; }
+      month = Number(raw.month); year = Number(raw.year);
+      if (!(Number.isInteger(month) && month >= 1 && month <= 12)) { errors.push(`Allowance "${name}": month must be 1–12.`); continue; }
+      if (!(Number.isInteger(year) && year >= 2000 && year <= 2100)) { errors.push(`Allowance "${name}": year is invalid.`); continue; }
+    }
+    // Dedup by name + period, so a recurring "Bonus" and a one-time "Bonus (Dec 2026)" can
+    // coexist, but two identical-period entries are rejected.
+    const key = `${name.toLowerCase()}|${month || ''}|${year || ''}`;
+    if (seen.has(key)) { errors.push(`Duplicate allowance "${name}"${month ? ` for ${month}/${year}` : ''}.`); continue; }
     const p = parseAmount(`Allowance "${name}"`, rawAmt);
     if (!p.ok) { errors.push(p.error); continue; }
     seen.add(key);
-    out.push({ name, amount: p.value });
+    out.push(month ? { name, amount: p.value, month, year } : { name, amount: p.value });
   }
   if (out.length > MAX_CUSTOM_ALLOWANCES) return { ok: false, errors: [`Too many additional allowances (max ${MAX_CUSTOM_ALLOWANCES}).`], value: out.slice(0, MAX_CUSTOM_ALLOWANCES) };
   return { ok: errors.length === 0, errors, value: out };
@@ -207,7 +234,11 @@ function toDataverse(value = {}) {
 
 /** Raw Dataverse row → clean API object (with computed totals). */
 function shape(row = {}) {
-  const customAllowances = parseList(row.hr_allowancesjson).map((a) => ({ name: String((a && a.name) ?? '').trim(), amount: round(a && a.amount) }));
+  const customAllowances = parseList(row.hr_allowancesjson).map((a) => {
+    const o = { name: String((a && a.name) ?? '').trim(), amount: round(a && a.amount) };
+    if (isOneTime(a)) { o.month = Number(a.month); o.year = Number(a.year); }   // preserve one-time scope
+    return o;
+  });
   const src = {
     basic: row.hr_basic, hra: row.hr_hra, special: row.hr_special, medical: row.hr_medical,
     conveyance: row.hr_conveyance, otherAllowance: row.hr_otherallowance, customAllowances,
@@ -315,6 +346,6 @@ async function getActiveStructureStrict(d365, employeeId, asOfDate) {
 
 module.exports = {
   EARNING_FIELDS, DEDUCTION_FIELDS, PT_BASE_FIELDS, TO_LOGICAL, SELECT, OPTIONAL_SELECT,
-  computeGross, computeTotals, ptBaseOf, sumCustom, normalizeCustomAllowances, parseList,
+  computeGross, computeTotals, ptBaseOf, sumCustom, normalizeCustomAllowances, parseList, appliesToPeriod, isOneTime,
   validate, toDataverse, shape, getEffectiveStructure, getActiveStructure, getActiveStructureStrict,
 };

@@ -66,9 +66,10 @@ function SalaryFormModal({ record, employees, onClose }) {
   // On EDIT we load the record's list; on CREATE we seed from Settings → Default
   // Allowances (names only, amount 0), excluding the ones with a dedicated field.
   const [extras, setExtras] = useState(
-    Array.isArray(record?.customAllowances) ? record.customAllowances.map((a) => ({ name: a.name || '', amount: a.amount ?? 0 })) : []
+    Array.isArray(record?.customAllowances) ? record.customAllowances.map((a) => ({ name: a.name || '', amount: a.amount ?? 0, month: a.month || '', year: a.year || '' })) : []
   );
   const [seeded, setSeeded] = useState(isEdit);   // edit mode needs no seeding
+  const [extrasError, setExtrasError] = useState('');   // M1: block an incomplete one-time period
   const { data: settingsRes } = useQuery({
     queryKey: ['payroll-settings'], queryFn: () => payrollSettingsApi.get(), enabled: !isEdit && !seeded,
   });
@@ -83,15 +84,23 @@ function SalaryFormModal({ record, employees, onClose }) {
     setSeeded(true);
   }, [settingsRes, seeded, isEdit]);
 
-  const addExtra = () => setExtras((xs) => [...xs, { name: '', amount: 0 }]);
-  const updateExtra = (i, patch) => setExtras((xs) => xs.map((x, j) => (j === i ? { ...x, ...patch } : x)));
+  const addExtra = () => setExtras((xs) => [...xs, { name: '', amount: 0, month: '', year: '' }]);
+  const updateExtra = (i, patch) => { setExtrasError(''); setExtras((xs) => xs.map((x, j) => (j === i ? { ...x, ...patch } : x))); };
   const removeExtra = (i) => setExtras((xs) => xs.filter((_, j) => j !== i));
 
   const w = watch();
   const n = (v) => Number(v) || 0;
-  const extrasTotal = extras.reduce((s, e) => s + n(e.amount), 0);
+  // A row with BOTH month (1–12) and year is a ONE-TIME allowance (e.g. a Diwali bonus) that
+  // applies only to that month's payroll; a row with neither is recurring (every month).
+  const isOneTimeRow = (e) => n(e.month) >= 1 && n(e.month) <= 12 && n(e.year) > 0;
+  // M1: a half-filled period (month set without a valid year, or vice-versa) must NOT be
+  // silently saved as a recurring allowance — it is a validation error.
+  const rowPeriodIncomplete = (e) => { const hasM = n(e.month) >= 1 && n(e.month) <= 12, hasY = n(e.year) > 0; return (hasM && !hasY) || (hasY && !hasM); };
+  const recurringExtrasTotal = extras.reduce((s, e) => s + (isOneTimeRow(e) ? 0 : n(e.amount)), 0);
+  const oneTimeExtrasTotal = extras.reduce((s, e) => s + (isOneTimeRow(e) ? n(e.amount) : 0), 0);
   const fixedGross = EARNINGS.reduce((s, [k]) => s + n(w[k]), 0);   // the six fixed components
-  const gross = fixedGross + extrasTotal;
+  // Standing monthly Gross excludes one-time bonuses (they are paid only in their own month).
+  const gross = fixedGross + recurringExtrasTotal;
   const pfApplicable = !!w.pfApplicable;
   // Professional Tax is charged on the fixed salary (Basic + regular allowances), NOT on
   // named/additional allowances (Bonus, …). Read-only, recalculated live.
@@ -119,15 +128,30 @@ function SalaryFormModal({ record, employees, onClose }) {
 
   // pfApplicable is driven by the toggle (setValue), so read it from the form
   // state at submit time — never rely on it being a registered <input>.
-  const onSubmit = (values) => mutation.mutate({
-    ...values,
-    pfApplicable: !!watch('pfApplicable'),
-    professionalTax,
-    // Drop blank placeholder rows; backend re-validates (duplicates / reserved names / amounts).
-    customAllowances: extras
-      .map((e) => ({ name: String(e.name || '').trim(), amount: Number(e.amount) || 0 }))
-      .filter((e) => e.name || e.amount),
-  });
+  const onSubmit = (values) => {
+    // M1: block an incomplete one-time period (month without year, or year without month) so a
+    // one-time allowance can never be silently dropped to a recurring {name, amount} entry.
+    // The user's entered rows are preserved (state untouched, modal stays open).
+    if (extras.some(rowPeriodIncomplete)) {
+      setExtrasError('Please enter the year for this one-time allowance (or clear the month to make it recurring).');
+      return;
+    }
+    setExtrasError('');
+    mutation.mutate({
+      ...values,
+      pfApplicable: !!watch('pfApplicable'),
+      professionalTax,
+      // Drop blank placeholder rows; backend re-validates (duplicates / reserved names / amounts).
+      customAllowances: extras
+        .map((e) => {
+          const o = { name: String(e.name || '').trim(), amount: Number(e.amount) || 0 };
+          const m = Number(e.month), y = Number(e.year);
+          if (m >= 1 && m <= 12 && y > 0) { o.month = m; o.year = y; }   // one-time scope (both set)
+          return o;
+        })
+        .filter((e) => e.name || e.amount),
+    });
+  };
 
   // Inline render fn (NOT a nested component) so uncontrolled inputs keep focus
   // across re-renders triggered by watch().
@@ -184,39 +208,57 @@ function SalaryFormModal({ record, employees, onClose }) {
               {EARNINGS.map(([k, label, req]) => field(k, label, req))}
             </div>
 
-            {/* Additional (named) allowances — Bonus, Food, … included in Gross, NOT in PT */}
+            {/* Additional (named) allowances — Bonus, Food, … included in Gross, NOT in PT.
+                Each can be recurring (every month) or one-time for a specific Month + Year. */}
             <div className="mt-4 rounded-xl border border-gray-200 bg-gray-50/60 p-3">
               <div className="flex items-center justify-between mb-2">
                 <div>
                   <h4 className="text-xs font-bold uppercase tracking-wider text-gray-500">Additional Allowances</h4>
-                  <p className="text-[11px] text-gray-400">Named allowances (e.g. Bonus). Counted in Gross, but Professional Tax is NOT charged on them (occasional pay).</p>
+                  <p className="text-[11px] text-gray-400">Named allowances (e.g. Bonus). Set a <span className="font-medium">Month + Year</span> to pay it once (e.g. a Diwali bonus) — it won't repeat. Leave the month blank for a monthly allowance. Professional Tax is NOT charged on these.</p>
                 </div>
                 <button type="button" onClick={addExtra}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-indigo-600 hover:text-indigo-800 hover:bg-indigo-50 rounded-lg transition-colors">
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-indigo-600 hover:text-indigo-800 hover:bg-indigo-50 rounded-lg transition-colors shrink-0">
                   <PlusIcon className="w-4 h-4" /> Add Allowance
                 </button>
               </div>
               {extras.length === 0 ? (
-                <p className="text-xs text-gray-400 py-1">No additional allowances. Click "Add Allowance" to add one (e.g. Bonus).</p>
+                <p className="text-xs text-gray-400 py-1">No additional allowances. Click "Add Allowance" to add one (e.g. a one-time Bonus for a specific month).</p>
               ) : (
                 <div className="space-y-2">
                   {extras.map((ex, i) => (
-                    <div key={i} className="flex items-center gap-2">
+                    <div key={i} className="flex flex-wrap items-center gap-2">
                       <input type="text" value={ex.name} onChange={(e) => updateExtra(i, { name: e.target.value })}
                         placeholder="Allowance name (e.g. Bonus)"
-                        className="flex-1 h-9 px-3 bg-white border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400" />
-                      <div className="relative w-36">
+                        className="flex-1 min-w-[140px] h-9 px-3 bg-white border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400" />
+                      <div className="relative w-28">
                         <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm text-gray-400 pointer-events-none">₹</span>
                         <input type="number" min="0" step="1" value={ex.amount}
                           onChange={(e) => updateExtra(i, { amount: e.target.value })}
                           className="w-full h-9 pl-7 pr-3 bg-white border border-gray-200 rounded-lg text-sm text-right focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400" />
                       </div>
+                      <select value={ex.month || ''} onChange={(e) => updateExtra(i, { month: e.target.value })}
+                        title="One-time: the month this applies to. Leave as 'Every month' for a recurring allowance."
+                        className="h-9 px-2 w-28 bg-white border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400">
+                        <option value="">Every month</option>
+                        {['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'].map((mn, idx) => <option key={mn} value={idx + 1}>{mn}</option>)}
+                      </select>
+                      <input type="number" min="2000" max="2100" step="1" value={ex.year || ''} placeholder="Year"
+                        onChange={(e) => updateExtra(i, { year: e.target.value })} disabled={!ex.month}
+                        title={ex.month ? 'Year for this one-time allowance' : "Pick a month first (or leave both blank for 'every month')"}
+                        className={`h-9 px-2 w-20 bg-white border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400 disabled:bg-gray-100 disabled:text-gray-400 ${rowPeriodIncomplete(ex) ? 'border-red-300 ring-2 ring-red-100' : 'border-gray-200'}`} />
+                      <span className={`text-[10px] font-medium px-1.5 py-0.5 rounded ${isOneTimeRow(ex) ? 'bg-amber-50 text-amber-700' : 'bg-gray-100 text-gray-500'}`}>
+                        {isOneTimeRow(ex) ? 'one-time' : 'recurring'}
+                      </span>
                       <button type="button" onClick={() => removeExtra(i)} title="Remove"
                         className="p-2 text-gray-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors">
                         <XMarkIcon className="w-4 h-4" />
                       </button>
                     </div>
                   ))}
+                  {extrasError && <p className="text-[11px] text-red-600 pt-1">{extrasError}</p>}
+                  {oneTimeExtrasTotal > 0 && (
+                    <p className="text-[11px] text-amber-700 pt-1">One-time allowances total {inr(oneTimeExtrasTotal)} — added only to their chosen month's payslip, not to the standing monthly Gross above.</p>
+                  )}
                 </div>
               )}
             </div>
