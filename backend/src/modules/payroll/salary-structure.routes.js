@@ -39,6 +39,40 @@ async function writeWithRepair(fn) {
   }
 }
 
+/**
+ * Create/update a structure, degrading SAFELY if (and only if) the optional
+ * hr_allowancesjson column is not yet available (Dataverse metadata still propagating
+ * after provisioning). writeWithRepair already tries to add the column + retry once; if
+ * it STILL reports hr_allowancesjson missing, we save the base structure WITHOUT that one
+ * field and tell the caller it was not persisted — so the structure is never lost, named
+ * allowances are never silently dropped, and the response never implies they were saved.
+ *
+ * ONLY hr_allowancesjson triggers this fallback. Any other missing column, or any
+ * unrelated Dataverse error, bubbles up unchanged (we never strip unrelated fields or
+ * hide unrelated failures).
+ *
+ * @param {(body:object)=>Promise<any>} write  performs the d365 create/update with a body
+ * @param {object} body                        the full payload (may include hr_allowancesjson)
+ * @returns {Promise<{ result:any, allowancesSaved:boolean }>}
+ */
+async function saveStructure(write, body) {
+  try {
+    return { result: await writeWithRepair(() => write(body)), allowancesSaved: true };
+  } catch (err) {
+    const col = d365._isMissingProperty?.(err) ? d365._missingPropertyName?.(err) : null;
+    if (col !== 'hr_allowancesjson' || !('hr_allowancesjson' in body)) throw err;   // unrelated → never swallow
+    const { hr_allowancesjson, ...rest } = body;   // eslint-disable-line no-unused-vars
+    (global.logger || console).warn?.('[salary] hr_allowancesjson not available yet — saved base structure WITHOUT named allowances; client should retry once the column finishes provisioning');
+    return { result: await write(rest), allowancesSaved: false };
+  }
+}
+
+// Response shape when the structure saved but its named allowances could not be persisted
+// yet. Clearly non-ordinary + echoes the submitted allowances so the client can retry.
+const ALLOWANCES_PENDING_WARNING = 'Salary structure saved, but additional allowances were NOT saved yet — their storage column is still being set up. Please save again in a few moments.';
+const withAllowanceStatus = (shaped, allowancesSaved, submitted) =>
+  allowancesSaved ? shaped : { ...shaped, allowancesSaved: false, warning: ALLOWANCES_PENDING_WARNING, pendingAllowances: submitted || [] };
+
 // Join hr_employeeid → Employee master for Name / Employee ID (EMP1039) / Dept /
 // Designation / Photo (same enrichment the Goals module uses).
 async function enrich(rows) {
@@ -159,11 +193,11 @@ router.post('/', requireAnyPermission('salary.edit'), async (req, res, next) => 
     }
 
     const body = { ...svc.toDataverse(value), hr_name: labelFor(empName, value.effectiveFrom) };
-    const created = await writeWithRepair(() => d365.create(ENTITY, body));
+    const { result: created, allowancesSaved } = await saveStructure((b) => d365.create(ENTITY, b), body);
     await resequence(value.employeeId, global.logger);   // newest date becomes active
     const shaped = svc.shape(created);
     await enrich([shaped]);
-    res.status(201).json(shaped);
+    res.status(201).json(withAllowanceStatus(shaped, allowancesSaved, value.customAllowances));
   } catch (err) {
     console.error('[salary/create] FAILED:', err.message);
     res.status(err.status || 400).json({ error: err.message || 'Failed to create salary structure' });
@@ -231,11 +265,11 @@ router.patch('/:id', requireAnyPermission('salary.edit'), async (req, res, next)
     value.employeeName = current.employeeName;
     const body = { ...svc.toDataverse(value), hr_name: labelFor(current.employeeName, value.effectiveFrom) };
     delete body.hr_employeeid;   // never move a revision to another employee
-    const updated = await writeWithRepair(() => d365.update(ENTITY, req.params.id, body));
+    const { result: updated, allowancesSaved } = await saveStructure((b) => d365.update(ENTITY, req.params.id, b), body);
     await resequence(current.employeeId, global.logger);
     const shaped = svc.shape(updated || (await d365.getByIdOptional(ENTITY, req.params.id, { select: svc.SELECT, optionalSelect: svc.OPTIONAL_SELECT })));
     await enrich([shaped]);
-    res.json(shaped);
+    res.json(withAllowanceStatus(shaped, allowancesSaved, value.customAllowances));
   } catch (err) {
     console.error('[salary/update] FAILED:', err.message);
     res.status(err.status || 400).json({ error: err.message || 'Failed to update salary structure' });

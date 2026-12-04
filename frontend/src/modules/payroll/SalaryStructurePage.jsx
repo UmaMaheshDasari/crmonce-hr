@@ -101,10 +101,17 @@ function SalaryFormModal({ record, employees, onClose }) {
 
   const mutation = useMutation({
     mutationFn: (values) => isEdit ? salaryStructureApi.update(record.id, values) : salaryStructureApi.create(values),
-    onSuccess: () => {
-      toast.success(isEdit ? 'Salary structure updated' : 'New salary revision created');
+    onSuccess: (res) => {
       qc.invalidateQueries({ queryKey: ['salary-structures'] });
       qc.invalidateQueries({ queryKey: ['salary-history'] });
+      // The base structure saved, but its additional allowances could not be stored yet
+      // (storage column still provisioning). Warn and KEEP the modal open so the entered
+      // allowances aren't lost and the user can save again in a moment.
+      if (res?.data?.allowancesSaved === false) {
+        toast(res.data.warning || 'Saved, but additional allowances were not stored yet — please save again shortly.', { icon: '⚠️', duration: 7000 });
+        return;
+      }
+      toast.success(isEdit ? 'Salary structure updated' : 'New salary revision created');
       onClose();
     },
     onError: (err) => toast.error(err.response?.data?.error || 'Failed to save salary structure'),
