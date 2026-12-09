@@ -33,6 +33,7 @@ const dashboardRoutes  = require('./modules/dashboard/dashboard.routes');
 const attendanceRequestRoutes = require('./modules/attendance/attendance-request.routes');
 const holidayRoutes    = require('./modules/attendance/holiday.routes');
 const etimeAgentRoutes = require('./modules/attendance/etime-agent.routes');
+const notificationRoutes = require('./modules/notifications/notification.routes');
 
 const { authenticateToken } = require('./middleware/auth.middleware');
 const { requirePayrollEnabled, requireSalaryStructureEnabled } = require('./middleware/module-flags.middleware');
@@ -135,6 +136,7 @@ app.use('/api/performance', authenticateToken, performanceRoutes);
 app.use('/api/documents',   authenticateToken, documentRoutes);
 app.use('/api/activity',    authenticateToken, activityRoutes);
 app.use('/api/dashboard',   authenticateToken, dashboardRoutes);
+app.use('/api/notifications', authenticateToken, notificationRoutes);
 app.use('/api/attendance-requests', authenticateToken, attendanceRequestRoutes);
 app.use('/api/holidays',    authenticateToken, holidayRoutes);
 app.use('/api/leave-opening', authenticateToken, require('./modules/attendance/leave-opening.routes'));
@@ -278,6 +280,12 @@ server.listen(PORT, () => {
     require('./services/provision-notification-log')
       .ensureNotificationLogTable(logger, { retry: true })
       .catch(err => logger.warn(`[provision] notification-log table skipped: ${err.message}`));
+
+    // hr_notifications — persistent in-app notification feed (the bell backing store).
+    // Additive; distinct from hr_notificationlogs (the EMAIL audit ledger) above.
+    require('./services/provision-notifications')
+      .ensureNotificationsTable(logger, { retry: true })
+      .catch(err => logger.warn(`[provision] notifications table skipped: ${err.message}`));
   }
 
   // Load the HR holiday calendar into attendance.config so holidays are excluded

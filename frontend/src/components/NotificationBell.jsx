@@ -1,10 +1,10 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { BellIcon, BellSlashIcon } from '@heroicons/react/24/outline';
-import { BellAlertIcon } from '@heroicons/react/24/solid';
 import { io } from 'socket.io-client';
 import { useAuth } from '../context/AuthContext';
 import { formatDistanceToNow } from 'date-fns';
-import { getLabel, isValidNotif } from '../utils/notification-labels';
+import { getLabel } from '../utils/notification-labels';
+import { notificationsApi } from '../api/endpoints';
 
 const ICONS = {
   'leave:updated': (
@@ -50,51 +50,65 @@ const DEFAULT_ICON = (
   </div>
 );
 
+const PAGE = 20;
+// A notification shows one text line = its stored title (server) or a live-rendered
+// label (optimistic socket item). Live items that aren't yet persisted carry a temp
+// id and `optimistic:true` so a page reload can dedupe them against their server twin.
+const labelOf = (n) => n.title || getLabel(n.event, n.payload);
+
 export default function NotificationBell() {
   const { user } = useAuth();
   const [notifs, setNotifs] = useState([]);
   const [open, setOpen] = useState(false);
   const [unread, setUnread] = useState(0);
-  // hydrated is STATE, not a ref, on purpose (M3): the persist effect must read the
-  // value captured in the SAME render it runs in. A ref would already be mutated to
-  // true by the load effect in the same commit, so persist would still fire once with
-  // the stale initial [] and clobber the just-loaded storage. As state, persist sees
-  // `false` on the mount commit and only writes after load sets it true on a later render.
-  const [hydrated, setHydrated] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(false);
+  const [nextBefore, setNextBefore] = useState(null);
+  const [loadingMore, setLoadingMore] = useState(false);
   const ref = useRef(null);
-  const socketRef = useRef(null);
   const seq = useRef(0);
 
-  const MAX = 30;
-  const storageKey = user ? `hrms:notifs:${user.id}` : null;
-
-  // Load persisted notifications on mount / user change, so the bell is NOT empty
-  // after a refresh or navigation (socket events are live-only; without this the
-  // list resets to [] every page load).
-  useEffect(() => {
-    setHydrated(false);
-    if (!storageKey) { setNotifs([]); setUnread(0); setHydrated(true); return; }
+  // Server is the source of truth. Fetch the first page + authoritative unread count.
+  // Any optimistic live items still unmatched by a server row are kept on top so a
+  // just-arrived notification never flickers out; a server twin (same event+title)
+  // replaces it (dedupe across REST + Socket).
+  const loadFirstPage = useCallback(async () => {
+    if (!user) return;
+    setLoading(true); setError(false);
     try {
-      const raw = localStorage.getItem(storageKey);
-      const saved = raw ? JSON.parse(raw) : [];
-      const list = Array.isArray(saved) ? saved.filter(isValidNotif).slice(0, MAX) : [];
-      setNotifs(list);
-      setUnread(list.filter((n) => !n.read).length);
-    } catch { setNotifs([]); setUnread(0); }
-    // Mark hydrated only AFTER the load attempt finishes — including when storage is
-    // unavailable or JSON.parse throws — so the persist effect below never writes the
-    // pre-load state.
-    finally { setHydrated(true); }
-  }, [storageKey]);
+      const [listRes, countRes] = await Promise.all([
+        notificationsApi.list({ limit: PAGE }),
+        notificationsApi.unreadCount(),
+      ]);
+      const server = Array.isArray(listRes.data?.items) ? listRes.data.items : [];
+      setNotifs((prev) => {
+        const keptOptimistic = prev.filter(
+          (o) => o.optimistic && !server.some((s) => s.event === o.event && s.title === labelOf(o))
+        );
+        return [...keptOptimistic, ...server];
+      });
+      setNextBefore(listRes.data?.nextBefore || null);
+      setUnread(Number(countRes.data?.count) || 0);
+    } catch {
+      setError(true);
+    } finally {
+      setLoading(false);
+    }
+  }, [user]);
 
-  // Persist on every change (per-user key). Gated on `hydrated` so the initial empty
-  // array is never written over the saved notifications (M3). try/catch guards
-  // private-mode / quota.
+  // On mount / user change: reset per-user state, then hydrate from the server.
   useEffect(() => {
-    if (!storageKey || !hydrated) return;
-    try { localStorage.setItem(storageKey, JSON.stringify(notifs.slice(0, MAX))); } catch { /* ignore */ }
-  }, [notifs, storageKey, hydrated]);
+    setNotifs([]); setUnread(0); setNextBefore(null); setError(false);
+    if (user) loadFirstPage();
+  }, [user, loadFirstPage]);
 
+  // Re-sync whenever the dropdown is opened, so what the user sees is server-fresh
+  // (real ids for mark-read, accurate unread) on every device.
+  useEffect(() => { if (open && user) loadFirstPage(); }, [open, user, loadFirstPage]);
+
+  // Live Socket.IO layer — unchanged event names/payloads. A live event optimistically
+  // prepends (instant feedback) and bumps the unread badge; the next server sync
+  // reconciles it (dedupe by event+title). localStorage is NOT used as a source of truth.
   useEffect(() => {
     if (!user) return;
     // Socket origin: in production VITE_API_URL is '/api', so stripping '/api' yields
@@ -105,7 +119,6 @@ export default function NotificationBell() {
       ? (apiUrl.replace(/\/api\/?$/, '') || window.location.origin)
       : 'http://localhost:5000';
     const socket = io(socketUrl);
-    socketRef.current = socket;
 
     // Re-register after any (re)connect so targeted notifyUser() events keep arriving
     // when the socket drops and reconnects (otherwise the server loses our mapping).
@@ -114,16 +127,16 @@ export default function NotificationBell() {
     socket.emit('register', user.id);   // eager register for an already-open connection
 
     // Catch EVERY server event (namespace:action), not a hardcoded subset — so new
-    // notification types (leave:pending, compoff:*, histattendance:*, latelogin:*, …)
-    // appear without a code change. Skip the live attendance-punch feed (not a
-    // personal notification) and any non-namespaced/reserved event. Only the
-    // pre-rendered label is kept on the notification — the raw payload (names,
-    // amounts, remarks) is deliberately NOT stored (M4).
+    // notification types appear without a code change. Skip the live attendance-punch
+    // feed (not a personal notification) and any non-namespaced/reserved event.
     const IGNORE = new Set(['attendance:punch']);
     const onAny = (event, payload) => {
       if (typeof event !== 'string' || !event.includes(':') || IGNORE.has(event)) return;
-      const notif = { id: `${Date.now()}-${seq.current++}`, event, time: new Date().toISOString(), read: false, label: getLabel(event, payload) };
-      setNotifs((prev) => [notif, ...prev].slice(0, MAX));
+      const notif = {
+        id: `tmp-${Date.now()}-${seq.current++}`, optimistic: true,
+        event, time: new Date().toISOString(), read: false, title: getLabel(event, payload),
+      };
+      setNotifs((prev) => [notif, ...prev].slice(0, 100));
       setUnread((n) => n + 1);
     };
     socket.onAny(onAny);
@@ -145,11 +158,40 @@ export default function NotificationBell() {
     return () => document.removeEventListener('mousedown', handler);
   }, []);
 
-  const markAllRead = () => { setNotifs(n => n.map(x => ({ ...x, read: true }))); setUnread(0); };
+  const loadMore = async () => {
+    if (!nextBefore || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const res = await notificationsApi.list({ limit: PAGE, before: nextBefore });
+      const more = Array.isArray(res.data?.items) ? res.data.items : [];
+      setNotifs((prev) => {
+        const seen = new Set(prev.map((n) => n.id));
+        return [...prev, ...more.filter((m) => !seen.has(m.id))];
+      });
+      setNextBefore(res.data?.nextBefore || null);
+    } catch { /* keep what we have */ }
+    finally { setLoadingMore(false); }
+  };
+
+  // Mark one read (optimistic + API). Optimistic/live items have no server id yet —
+  // mark them locally only; they'll settle on the next server sync.
+  const markOne = (n) => {
+    if (n.read) return;
+    setNotifs((prev) => prev.map((x) => (x.id === n.id ? { ...x, read: true } : x)));
+    setUnread((u) => Math.max(0, u - 1));
+    if (!n.optimistic) notificationsApi.markRead(n.id).catch(() => {});
+  };
+
+  const markAllRead = () => {
+    if (unread === 0 && notifs.every((n) => n.read)) return;
+    setNotifs((prev) => prev.map((x) => ({ ...x, read: true })));
+    setUnread(0);
+    notificationsApi.markAllRead().catch(() => {});
+  };
 
   return (
     <div className="relative" ref={ref}>
-      <button onClick={() => { setOpen(o => !o); if (unread > 0) markAllRead(); }}
+      <button onClick={() => setOpen((o) => !o)}
         className="relative p-2.5 text-gray-500 hover:text-gray-700 hover:bg-gray-100 rounded-xl transition-all duration-200 group">
         <BellIcon className="w-5 h-5 group-hover:scale-105 transition-transform" />
         {unread > 0 && (
@@ -171,7 +213,7 @@ export default function NotificationBell() {
                 </span>
               )}
             </div>
-            {notifs.length > 0 && (
+            {notifs.some((n) => !n.read) && (
               <button onClick={markAllRead} className="text-xs font-medium text-indigo-600 hover:text-indigo-800 transition-colors">
                 Mark all read
               </button>
@@ -180,7 +222,17 @@ export default function NotificationBell() {
 
           {/* Notification List */}
           <div className="max-h-96 overflow-y-auto">
-            {notifs.length === 0 ? (
+            {loading && notifs.length === 0 ? (
+              <div className="px-5 py-12 text-center">
+                <div className="w-8 h-8 border-2 border-gray-200 border-t-indigo-500 rounded-full animate-spin mx-auto mb-3" />
+                <p className="text-sm font-medium text-gray-400">Loading…</p>
+              </div>
+            ) : error && notifs.length === 0 ? (
+              <div className="px-5 py-12 text-center">
+                <p className="text-sm font-medium text-gray-400">Couldn't load notifications</p>
+                <button onClick={loadFirstPage} className="text-xs font-medium text-indigo-600 hover:text-indigo-800 mt-2">Retry</button>
+              </div>
+            ) : notifs.length === 0 ? (
               <div className="px-5 py-12 text-center">
                 <div className="w-12 h-12 bg-gray-100 rounded-2xl flex items-center justify-center mx-auto mb-3">
                   <BellSlashIcon className="w-6 h-6 text-gray-300" />
@@ -189,21 +241,29 @@ export default function NotificationBell() {
                 <p className="text-xs text-gray-300 mt-1">You're all caught up</p>
               </div>
             ) : (
-              notifs.map(n => (
-                <div key={n.id}
-                  className={`flex items-start gap-3 px-5 py-3.5 border-b border-gray-50 last:border-0 hover:bg-gray-50/50 transition-colors ${
-                    n.read ? 'bg-white' : 'bg-indigo-50/30'
-                  }`}>
-                  {ICONS[n.event] || DEFAULT_ICON}
-                  <div className="flex-1 min-w-0">
-                    <p className={`text-sm leading-snug ${n.read ? 'text-gray-600' : 'text-gray-900 font-medium'}`}>
-                      {n.label || getLabel(n.event, n.payload)}
-                    </p>
-                    <p className="text-xs text-gray-400 mt-1">{formatDistanceToNow(new Date(n.time), { addSuffix: true })}</p>
-                  </div>
-                  {!n.read && <div className="w-2 h-2 bg-indigo-500 rounded-full flex-shrink-0 mt-2" />}
-                </div>
-              ))
+              <>
+                {notifs.map((n) => (
+                  <button key={n.id} type="button" onClick={() => markOne(n)}
+                    className={`w-full text-left flex items-start gap-3 px-5 py-3.5 border-b border-gray-50 last:border-0 hover:bg-gray-50/50 transition-colors ${
+                      n.read ? 'bg-white' : 'bg-indigo-50/30'
+                    }`}>
+                    {ICONS[n.event] || DEFAULT_ICON}
+                    <div className="flex-1 min-w-0">
+                      <p className={`text-sm leading-snug ${n.read ? 'text-gray-600' : 'text-gray-900 font-medium'}`}>
+                        {labelOf(n)}
+                      </p>
+                      <p className="text-xs text-gray-400 mt-1">{formatDistanceToNow(new Date(n.time), { addSuffix: true })}</p>
+                    </div>
+                    {!n.read && <div className="w-2 h-2 bg-indigo-500 rounded-full flex-shrink-0 mt-2" />}
+                  </button>
+                ))}
+                {nextBefore && (
+                  <button onClick={loadMore} disabled={loadingMore}
+                    className="w-full py-3 text-xs font-medium text-indigo-600 hover:text-indigo-800 hover:bg-gray-50/50 transition-colors disabled:opacity-50">
+                    {loadingMore ? 'Loading…' : 'Load older'}
+                  </button>
+                )}
+              </>
             )}
           </div>
         </div>

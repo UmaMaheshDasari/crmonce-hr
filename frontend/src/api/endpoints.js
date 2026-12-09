@@ -10,6 +10,17 @@ export const authApi = {
   logout: () => api.post('/auth/logout'),
 };
 
+// ── Notifications (persistent server-side bell feed) ─────────────
+export const notificationsApi = {
+  // Paginated, newest-first, current user only. Keyset cursor via `before` (the
+  // `time` of the last item on the previous page). Server derives the recipient
+  // from the token — never pass a user id.
+  list: (params) => api.get('/notifications', { params }),
+  unreadCount: () => api.get('/notifications/unread-count'),
+  markRead: (id) => api.patch(`/notifications/${id}/read`),
+  markAllRead: () => api.patch('/notifications/read-all'),
+};
+
 // ── Employees ────────────────────────────────────────────────────
 export const employeeApi = {
   list: (params) => api.get('/employees', { params }),
