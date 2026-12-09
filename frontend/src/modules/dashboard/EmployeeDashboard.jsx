@@ -5,7 +5,7 @@ import { format, startOfMonth, endOfMonth, subMonths, startOfYear, endOfYear, su
 import toast from 'react-hot-toast';
 import {
   CheckCircleIcon, XCircleIcon, ClockIcon, CalendarDaysIcon, BriefcaseIcon,
-  CurrencyDollarIcon, SunIcon, ArrowRightOnRectangleIcon,
+  CurrencyRupeeIcon, SunIcon, ArrowRightOnRectangleIcon,
   ArrowLeftOnRectangleIcon, DocumentCheckIcon, BellAlertIcon, ExclamationTriangleIcon,
 } from '@heroicons/react/24/outline';
 import { dashboardApi, attendanceApi, employeeApi, leaveApi, lateLoginApi } from '../../api/endpoints';
@@ -22,6 +22,8 @@ function greeting() {
   return h < 12 ? 'Good Morning' : h < 17 ? 'Good Afternoon' : 'Good Evening';
 }
 const fmtDay = (iso) => { try { return format(new Date(`${iso}T00:00:00`), 'dd MMM'); } catch { return '—'; } };
+// Next Payday is shown as the salary MONTH only (abbreviated, e.g. "Jan" — no day-of-month), per request.
+const fmtMonth = (iso) => { try { return format(new Date(`${iso}T00:00:00`), 'MMM'); } catch { return '—'; } };
 
 // today's status → { label, tone } for the hero pill.
 // An "incomplete" day (a punch exists, one is just missing) counts as Present —
@@ -194,7 +196,7 @@ export default function EmployeeDashboard() {
     { icon: BriefcaseIcon, label: 'Worked Hours', value: formatDuration(m.workedHours), sub: 'this month', iconBg: 'bg-indigo-50', iconColor: 'text-indigo-600' },
     { icon: CalendarDaysIcon, label: 'Pending Leave', value: lv.pendingCount, sub: `${lv.pendingDays} day${lv.pendingDays === 1 ? '' : 's'}`, iconBg: 'bg-orange-50', iconColor: 'text-orange-600' },
     { icon: DocumentCheckIcon, label: 'Approved Leave', value: lv.approvedCount, sub: `${lv.approvedDays} day${lv.approvedDays === 1 ? '' : 's'}`, iconBg: 'bg-emerald-50', iconColor: 'text-emerald-600' },
-    { icon: CurrencyDollarIcon, label: 'Next Payday', value: fmtDay(d.nextPayday), sub: 'salary date', iconBg: 'bg-violet-50', iconColor: 'text-violet-600' },
+    { icon: CurrencyRupeeIcon, label: 'Next Payday', value: fmtMonth(d.nextPayday), sub: 'salary month', iconBg: 'bg-violet-50', iconColor: 'text-violet-600' },
     { icon: SunIcon, label: 'Upcoming Holiday', value: d.upcomingHoliday ? fmtDay(d.upcomingHoliday.date) : '—', sub: d.upcomingHoliday ? (d.upcomingHoliday.name || 'holiday') : 'none scheduled', iconBg: 'bg-sky-50', iconColor: 'text-sky-600' },
   ] : [];
 

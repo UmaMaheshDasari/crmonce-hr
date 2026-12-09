@@ -5,10 +5,9 @@ import { useDropzone } from 'react-dropzone';
 import { TrashIcon, ArrowDownTrayIcon, CloudArrowUpIcon, XMarkIcon, FunnelIcon, EyeIcon, MagnifyingGlassIcon, CheckBadgeIcon } from '@heroicons/react/24/outline';
 import { useAuth } from '../../context/AuthContext';
 import { useDocumentViewer } from '../../components/DocumentViewer';
+import { DOC_TYPES } from '../../components/DocumentsManager';
 import { format } from 'date-fns';
 import toast from 'react-hot-toast';
-
-const DOC_TYPES = ['Offer Letter', 'Contract', 'ID Proof', 'Payslip', 'Certificate', 'Other'];
 
 // SVG file type icons
 function FileIcon({ name, className = 'w-10 h-10' }) {
