@@ -4,6 +4,15 @@ const { ConfidentialClientApplication } = require('@azure/msal-node');
 let io;
 const userSockets = new Map(); // userId -> socketId
 
+// Write-through persistence of targeted notifications is ON in real runtimes and OFF
+// under the test runner by default, so the many existing create-flow tests that stub
+// d365.create (and assert on their own captured rows) are not polluted by an extra
+// hr_notifications insert. Evaluated at CALL time (NODE_ENV is set by each test file at
+// its top). Tests that specifically exercise persistence flip the override on.
+let persistOverride = null; // null = auto (default by NODE_ENV)
+function setPersistForTests(enabled) { persistOverride = enabled; }
+function shouldPersist() { return persistOverride !== null ? persistOverride : process.env.NODE_ENV !== 'test'; }
+
 function initSocket(socketServer) {
   io = socketServer;
   global.io = io; // Make io available globally so any module can emit events
@@ -27,6 +36,18 @@ function initSocket(socketServer) {
 }
 
 function notifyUser(userId, event, payload) {
+  // Write-through persistence (best-effort, fire-and-forget): persist the targeted
+  // notification so the bell survives refresh / logout / device switch and unread
+  // counts are server-authoritative. This NEVER blocks or throws into the caller —
+  // a persistence failure can't break live delivery, and the socket emit below is
+  // completely unchanged (same event name + same payload) for backward compatibility.
+  if (shouldPersist()) {
+    try {
+      require('./notification-feed.service').recordNotification(userId, event, payload)
+        .catch((e) => (global.logger || console).warn?.(`[notify] persist failed for ${event}: ${e.message}`));
+    } catch (e) { (global.logger || console).warn?.(`[notify] persist unavailable for ${event}: ${e.message}`); }
+  }
+
   const socketId = userSockets.get(userId);
   if (socketId) io?.to(socketId).emit(event, payload);
 }
@@ -241,4 +262,6 @@ module.exports = {
   // Email internals (dynamic sender + test/dry-run tooling)
   buildSendMailRequest, toRecipientList, GRAPH_SENDER, verifyMailbox,
   setTransport, resetTransport, getOutbox, clearOutbox,
+  // Notification-feed write-through toggle (tests only).
+  setPersistForTests,
 };
