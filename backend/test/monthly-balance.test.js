@@ -158,10 +158,14 @@ test('buildMonthlyBalance: Aug 2026 — working days, present/half punch hours, 
     assert.equal(r.absentDays, 1);
     assert.equal(r.approvedAdjustmentHours, 0);
     assert.equal(r.baseRequiredHours, 36);      // 4 × 9
-    assert.equal(r.finalRequiredHours, 18);     // 36 − 9 leave − 9 absent (no half-credit, no adjustment)
-    assert.equal(r.totalWorkedHours, 16);       // 10 + 6
-    assert.equal(r.monthlyDifference, -2);      // 16 − 18 (half day shorts when unadjusted)
-    assert.equal(r.shortageHours, 2);
+    // The 6h half-day (no approved permission) is now FIRM (Rule 2, 5–7h band): pulled out of the
+    // poolable requirement, its (9 − 6) = 3h deducted firmly; OT on other days cannot absorb it.
+    assert.equal(r.halfDayFirmDays, 1);
+    assert.equal(r.halfDayFirmShortageHours, 3);   // 9 − 6
+    assert.equal(r.finalRequiredHours, 9);      // 36 − 9 leave − 9 absent − 9 firm half-day
+    assert.equal(r.totalWorkedHours, 10);       // only the 10h present day is poolable (firm 6h excluded)
+    assert.equal(r.monthlyDifference, 1);       // 10 − 9 → +1 OT surplus, NOT consumed by the firm day
+    assert.equal(r.shortageHours, 3);           // firm 3h stands despite the OT surplus
     assert.ok(!('effectiveHours' in r) && !('overtime' in r) && !('carryForward' in r));
   } finally {
     d365.getList = orig.gl; d365.getListOptional = orig.glo; attnCfg.weekOffDays = orig.woff; shiftHistory.shiftResolverFor = orig.sr; payrollSettings.getResolved = orig.ps; time.istDateStr = orig.ds;
@@ -283,15 +287,20 @@ test('buildMonthlyBalance: 6h49m + APPROVED 3h Early Logout → +49m, no deducti
   assert.equal(r.shortageHours, 0);
 });
 
-// ── §29 TEST 6/7: pending or rejected Early Logout does NOT reduce required hours ──
-test('buildMonthlyBalance: PENDING/REJECTED Early Logout → no reduction, shortage stands', async () => {
-  // The builder filters hr_status eq 'approved'; a non-approved row is never returned.
+// ── §29 TEST 6/7: pending or rejected Early Logout does NOT reduce required hours → FIRM shortage ──
+test('buildMonthlyBalance: PENDING/REJECTED Early Logout → no reduction, FIRM shortage stands', async () => {
+  // The builder filters hr_status eq 'approved'; a non-approved row is never returned. With no
+  // applicable approved permission, this 6h49m half-day (<7h) is FIRM (Rule 2, 5–7h band): the
+  // remaining hours are pulled out of the OT pool and deducted, never absorbed by surplus days.
   const r = await runEarlyLogoutCase([]);           // nothing approved
   assert.equal(r.approvedEarlyLogoutHours, 0);
-  assert.equal(r.finalRequiredHours, 9);          // full 9h required
-  assert.equal(r.totalWorkedHours, 6.81);
-  assert.equal(r.monthlyDifference, -2.19);       // −2h11m shortage
-  assert.equal(r.shortageHours, 2.19);
+  assert.equal(r.halfDayFirmDays, 1);             // 6h49m (<7h), no approved permission → firm
+  assert.equal(r.halfDayFirmShortageHours, 2.19); // 9 − 6.81
+  assert.equal(r.finalRequiredHours, 0);          // the firm day is pulled OUT of the poolable requirement
+  assert.equal(r.totalWorkedHours, 0);            // firm worked hours are NOT in the pool
+  assert.equal(r.poolShortageHours, 0);
+  assert.equal(r.monthlyDifference, 0);
+  assert.equal(r.shortageHours, 2.19);            // 2h11m FIRM shortage (same amount, now non-poolable)
 });
 
 // ── §29 TEST 8: Late Login (as hour adjustment) + Early Logout stack on required ──
