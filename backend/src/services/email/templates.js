@@ -595,6 +595,45 @@ function goalReminder(d) {
   return { subject, html: layout({ title: subject, preheader: `Goal due: ${esc(d.goalName)}`, content }) };
 }
 
+// ── Partial-day (short attendance) reminders — employee must file the right application ──
+// Below the half-day threshold → apply for Half-Day leave. In the 5–7h band → submit a Late
+// Login / Early Logout request. HR-owned (From HR@, To employee, CC info@); no approve/reject
+// buttons. Sent once per employee/date via the notification ledger. The uncovered hours become
+// a firm salary deduction only if the appropriate application is not approved.
+function partialDayHalfDayLeaveReminder(d) {
+  const subject = `Action needed: apply for Half-Day leave — ${esc(d.date)}`;
+  const content =
+    greet(d.employeeName) +
+    `<p style="margin:0 0 8px;font-size:14px;color:#374151;line-height:1.6;">On <strong>${esc(d.date)}</strong> your recorded working time was <strong>${esc(d.workedLabel)}</strong> against an expected <strong>${esc(d.expectedLabel)}</strong>.</p>` +
+    banner('Your worked hours are below the half-day threshold. Please apply for a <strong>Half-Day leave</strong> to regularize this day — otherwise the remaining hours will be treated as a salary deduction.', 'warn') +
+    summaryCard('This day', [
+      ['Date', esc(d.date)],
+      ['Worked', esc(d.workedLabel)],
+      ['Expected', esc(d.expectedLabel)],
+      ['Shortfall', `<strong>${esc(d.shortageLabel)}</strong>`],
+      ['Required action', 'Apply for Half-Day leave'],
+    ]) +
+    (d.portalUrl ? `<div style="text-align:center;margin:22px 0 6px;">${button('Apply for Leave', d.portalUrl)}</div>` : '');
+  return { subject, html: layout({ title: subject, preheader: `Apply for Half-Day leave for ${d.date}`, content }) };
+}
+
+function partialDayLateEarlyReminder(d) {
+  const subject = `Action needed: submit a Late Login / Early Logout request — ${esc(d.date)}`;
+  const content =
+    greet(d.employeeName) +
+    `<p style="margin:0 0 8px;font-size:14px;color:#374151;line-height:1.6;">On <strong>${esc(d.date)}</strong> your recorded working time was <strong>${esc(d.workedLabel)}</strong> against an expected <strong>${esc(d.expectedLabel)}</strong>.</p>` +
+    banner('Please submit the appropriate <strong>Late Login</strong> or <strong>Early Logout</strong> request for this date. If no approved request is on file, the uncovered hours will be treated as a salary deduction.', 'warn') +
+    summaryCard('This day', [
+      ['Date', esc(d.date)],
+      ['Worked', esc(d.workedLabel)],
+      ['Expected', esc(d.expectedLabel)],
+      ['Shortfall', `<strong>${esc(d.shortageLabel)}</strong>`],
+      ['Required action', 'Submit a Late Login / Early Logout request'],
+    ]) +
+    (d.portalUrl ? `<div style="text-align:center;margin:22px 0 6px;">${button('Submit Request', d.portalUrl)}</div>` : '');
+  return { subject, html: layout({ title: subject, preheader: `Submit a Late Login / Early Logout request for ${d.date}`, content }) };
+}
+
 module.exports = {
   // components (exported for tests/reuse)
   statusBadge, button, profileCard, summaryCard, banner, layout, card, statBlock, header, footer,
@@ -602,5 +641,6 @@ module.exports = {
   newRequestApprover, newRequestCc, acknowledgement, decision, reminder, attendanceException,
   missingPunch, lateLoginNotice, lateLoginApplyPrompt, absentNoLeaveNotice, lateLoginInfo, lateLoginLeaveRequired, goalAssigned,
   profileCompletionReminder, passportReminder, goalReminder,
+  partialDayHalfDayLeaveReminder, partialDayLateEarlyReminder,
   _esc: esc, _longText: longText,
 };

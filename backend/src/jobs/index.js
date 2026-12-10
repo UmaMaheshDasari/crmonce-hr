@@ -209,6 +209,26 @@ function initJobs() {
     global.logger?.info('Automated reminders scheduled (09:30 IST daily: profile, passport, goals)');
   }
 
+  // Partial-day reminders — nudge employees whose worked time fell short of a full day WITHOUT the
+  // applicable approved application (so the monthly hour balance would firm-deduct it): below 5h →
+  // apply for Half-Day leave; 5–7h → submit a Late Login / Early Logout request. Runs 09:45 IST
+  // daily over the previous (finalized) day(s). Every send is ledger-deduped (keyed by
+  // employee|date|type) so a re-run / window / multiple workers never duplicate, and it NEVER runs
+  // inside payroll generation. Only fires on/after the attendance-rules effective date while the
+  // hour-balance deduction is enabled. Disable with PARTIAL_DAY_REMINDERS_SCHEDULER=false.
+  if (process.env.PARTIAL_DAY_REMINDERS_SCHEDULER !== 'false') {
+    const partialDay = require('../services/partial-day-reminder.service');
+    cron.schedule('45 9 * * *', () => {
+      partialDay.runDaily()
+        .then((r) => {
+          const t = (r?.results || []).reduce((a, s) => ({ sent: a.sent + (s.sent || 0), hd: a.hd + (s.halfDayLeave || 0), le: a.le + (s.lateEarly || 0), err: a.err + (s.errors || 0) }), { sent: 0, hd: 0, le: 0, err: 0 });
+          global.logger?.info(`[partial-day-reminder] ${r?.endDate} (window ${r?.window}d): sent ${t.sent} (half-day ${t.hd}, late/early ${t.le}), errors ${t.err}`);
+        })
+        .catch((e) => global.logger?.error(`[partial-day-reminder] daily run failed: ${e.message}`));
+    }, { timezone: 'Asia/Kolkata' });
+    global.logger?.info('Partial-day reminders scheduled (09:45 IST daily: Half-Day leave <5h, Late/Early 5–7h)');
+  }
+
   global.logger?.info('Cron jobs initialized');
 }
 

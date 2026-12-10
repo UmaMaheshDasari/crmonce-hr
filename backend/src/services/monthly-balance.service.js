@@ -69,7 +69,7 @@ function computeMonthlySummary({ workingDays = 0, approvedLeaveHours = 0, approv
   // is FIRM — added below and only ever resolved by an approved correction). Their genuine
   // SURPLUS (worked beyond required) still flows into totalWorkedHours, so an employee who worked
   // a long/OT day with a missing punch is not broken — their extra hours still cover other days.
-  // HALF-DAY FIRM days (worked < half-day threshold, NO approved leave/early-logout/hour-adjustment)
+  // HALF-DAY FIRM days (ANY Half Day worked < full-day, NO approved early-logout/hour-adjustment)
   // are handled IDENTICALLY to incomplete days: pulled out of the poolable requirement, their
   // remaining hours (fd − worked) become a FIRM shortage that OT can never absorb (§Scenario 2).
   const finalRequiredHours = Math.max(0, round2(baseRequiredHours - num(approvedLeaveHours) - num(approvedAdjustmentHours) - num(absentDays) * fd - num(incompleteDays) * fd - num(halfDayFirmDays) * fd));
@@ -169,15 +169,18 @@ async function buildMonthlyBalance({ employeeId, year, month } = {}) {
   const nowMin = (() => { const [h, mi] = String(time.istHHMM() || '00:00').split(':').map(Number); return (h || 0) * 60 + (mi || 0); })();
 
   const fd = fullDayExpected();   // 9 (configurable via Company Settings)
-  const hdMin = policy.attendance.halfDayMinHours();   // 5 — below this a Half Day is firm-deducted (no OT pooling)
+  // NOTE: the half-day classification threshold (halfDayMinHours, 5h) decides present-vs-half in
+  // attendance.util; it is NOT the firm boundary here. ANY Half Day (worked < fullDayMinHours)
+  // with no approved Early-Logout/Hour-Adjustment is firm-deducted (§Scenario 2 below).
   let workingDays = 0, presentDays = 0, presentWorkedHours = 0, halfDays = 0, halfWorkedHours = 0;
   let absentDays = 0, approvedLeaveDays = 0, approvedLeaveHours = 0, approvedAdjustmentHours = 0, adjustedDays = 0;
   // Missing-punch (incomplete) days: tracked SEPARATELY from the OT pool. Confirmed hours cover
   // only their own required (firm shortfall never OT-covered); surplus stays poolable.
   let incompleteDays = 0, incompleteConfirmedHours = 0, incompleteFirmShortageHours = 0, incompleteSurplusHours = 0;
-  // Half-Day FIRM days: worked < half-day threshold (hdMin) with NO approved leave/early-logout/
-  // hour-adjustment → the remaining hours (fd − worked) are a FIRM shortage, never OT-poolable
-  // (§Scenario 2). Tracked separately (like incomplete) so they are not double-counted.
+  // Half-Day FIRM days: ANY Half Day (worked < full-day) with NO approved early-logout/
+  // hour-adjustment (approved leave already excused the day) → the remaining hours (fd − worked)
+  // are a FIRM shortage, never OT-poolable (§Scenario 2). Covers the <5h band and the 5–7h band.
+  // Tracked separately (like incomplete) so they are not double-counted.
   let halfDayFirmDays = 0, halfDayFirmWorkedHours = 0, halfDayFirmShortageHours = 0;
   let approvedHourAdjustmentHours = 0, approvedEarlyLogoutHours = 0;   // breakdown of the reduction (display)
   const end = new Date(`${capTo}T00:00:00Z`);
@@ -233,13 +236,16 @@ async function buildMonthlyBalance({ employeeId, year, month } = {}) {
         continue;   // never enters the poolable required/worked totals
       }
 
-      // §Scenario 2 — Half Day worked below the threshold (hdMin) with NO applicable approved
-      // leave/permission. Approved leave already excused the day (continue above); an approved
+      // §Scenario 2 — a Half Day (worked < full-day, i.e. < fullDayMinHours) with NO applicable
+      // approved permission. Approved leave already excused the day (continue above); an approved
       // Early-Logout/Hour-Adjustment makes combined>0 → §Scenario 1 (stays OT-poolable below).
-      // Here combined===0 AND worked < hdMin: the remaining hours (fd − worked) are a FIRM
-      // shortage the monthly OT pool can NEVER absorb — pulled out of the poolable totals so the
-      // same hours are never both pooled and firm-deducted (safeguards 7 & 8).
-      if (worked.status === 'half_day' && combined === 0 && num(worked.effectiveHours) < hdMin) {
+      // Here combined===0: the remaining hours (fd − worked) are a FIRM shortage the monthly OT
+      // pool can NEVER absorb — pulled out of the poolable totals so the same hours are never both
+      // pooled and firm-deducted (safeguards 7 & 8). This covers BOTH the below-half-day-threshold
+      // band (<5h → employee must apply Half-Day leave) AND the 5–7h band (must apply Late Login /
+      // Early Logout): only an approved Early-Logout/Hour-Adjustment (combined>0) keeps a short day
+      // poolable; a Late Login is information-only and never waives the firm deduction.
+      if (worked.status === 'half_day' && combined === 0) {
         const confirmed = num(worked.effectiveHours);
         halfDays++;                                                  // DISPLAY count unchanged
         halfDayFirmDays++;

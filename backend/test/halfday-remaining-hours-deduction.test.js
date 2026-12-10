@@ -1,13 +1,16 @@
 /**
- * Half-Day remaining-hours salary deduction (worked < 5h half-days).
+ * Half-Day remaining-hours salary deduction (ANY half-day worked < full-day / 7h).
  *
- * Rule: standard day = 9h, half-day threshold = 5h. A Half-Day worked < 5h with NO applicable
- * approved leave/permission (early-logout / hour-adjustment) incurs a FIRM deduction of
- * (9 − worked) hours that the monthly OT pool can NEVER absorb (§Scenario 2). With an approved
- * leave/permission the remaining hours stay poolable-against-OT (§Scenario 1). Approved leave
- * fully excuses the day. The firm hours are NOT double-counted (pulled out of the pool).
+ * Rule: standard day = 9h. A Half-Day (worked < fullDayMinHours = 7h) with NO applicable approved
+ * permission (Early-Logout / Hour-Adjustment) incurs a FIRM deduction of (9 − worked) hours that
+ * the monthly OT pool can NEVER absorb (§Scenario 2). This covers BOTH bands:
+ *   • below the half-day threshold (<5h) — the employee must apply for Half-Day leave;
+ *   • the 5–7h band — the employee must apply for a Late Login / Early Logout request.
+ * Only an approved Early-Logout/Hour-Adjustment keeps the remaining hours poolable-against-OT
+ * (§Scenario 1); a Late Login is information-only and never waives the firm deduction. Approved
+ * leave fully excuses the day. The firm hours are NOT double-counted (pulled out of the pool).
  *
- * Does NOT change Late/Early/OT/leave/full-day logic — only how a sub-5h unpermitted half-day's
+ * Does NOT change Late/Early/OT/leave/full-day (≥7h) logic — only how an unpermitted half-day's
  * remainder is treated in the monthly hour balance. No network (I/O stubbed, real computeSession).
  */
 process.env.NODE_ENV = 'test';
@@ -66,7 +69,11 @@ async function build({ recs, firstDate, today, leaves = [], adjustments = [] }) 
   time.istDateStr = () => today; time.istHHMM = () => '00:00';   // trailing today stays pending (before shift+grace)
   payrollSettings.getResolved = async () => ({ lateLogin: { graceMinutes: 15 } });
   shiftHistory.shiftResolverFor = async () => ({ forDate: () => ({ name: 'General', start: '09:00', end: '18:00', durationHours: 9, isNight: false, grace: 5 }) });
-  d365.getListOptional = async (entity) => (entity === d365.constructor.entities.leave ? { data: leaves } : { data: adjustments });
+  // The real builder queries attendance-requests with `hr_status eq 'approved'`; simulate that
+  // server-side filter so a PENDING/REJECTED row is never returned (pending ≠ approved).
+  d365.getListOptional = async (entity) => (entity === d365.constructor.entities.leave
+    ? { data: leaves }
+    : { data: (adjustments || []).filter((a) => a.hr_status === 'approved') });
   d365.getList = async (entity, opts) => ((opts && opts.top === 1) ? { data: [{ hr_date: firstDate }] } : { data: recs });
   try { return await buildMonthlyBalance({ employeeId: 'emp-x', year: 2026, month: 8 }); }
   finally { d365.getList = orig.gl; d365.getListOptional = orig.glo; attnCfg.weekOffDays = orig.woff; shiftHistory.shiftResolverFor = orig.sr; payrollSettings.getResolved = orig.ps; time.istDateStr = orig.ds; time.istHHMM = orig.hh; attnCfg.setDynamicHolidays([]); }
@@ -94,14 +101,49 @@ test('3h half-day, NO permission → FIRM 6h', async () => {
   assert.equal(r.totalWorkedHours, 0, 'firm hours excluded from the pool');
 });
 
-test('exactly 5h worked (boundary) → NOT firm; stays poolable-against-OT', async () => {
+test('exactly 5h worked (5–7h band, no permission) → FIRM 4h, NOT poolable', async () => {
   const r = await build({ recs: [rec('d1', '2026-08-28', ['09:00', '14:00'])], firstDate: '2026-08-28', today: '2026-08-29' });
-  assert.equal(r.halfDayFirmDays, 0, '5h is not < 5h');
-  assert.equal(r.halfDayFirmShortageHours, 0);
+  assert.equal(r.halfDayFirmDays, 1, 'a half-day with no approved Early-Logout/Hour-Adjustment is firm');
+  assert.equal(r.halfDayFirmShortageHours, 4, '9 − 5');
   assert.equal(r.halfDays, 1);
-  assert.equal(r.halfWorkedHours, 5);
-  assert.equal(r.poolShortageHours, 4, 'poolable (9 − 5), would net against OT');
+  assert.equal(r.halfWorkedHours, 5, 'display worked hours still show the 5h');
+  assert.equal(r.poolShortageHours, 0, 'firm — pulled out of the pool, never nets against OT');
   assert.equal(r.shortageHours, 4);
+});
+
+// ── Rule 2 (5–7h band): firm unless an approved Early-Logout/Hour-Adjustment covers it ──
+test('6h22m (5–7h band), NO permission → FIRM 2.63h; OT elsewhere cannot absorb it', async () => {
+  const r = await build({
+    recs: [rec('d1', '2026-08-27', ['09:00', '15:22']), rec('d2', '2026-08-28', ['09:00', '19:00'])],  // 6h22m half, 10h present (+1 OT)
+    firstDate: '2026-08-27', today: '2026-08-29',
+  });
+  assert.equal(r.halfDayFirmDays, 1);
+  assert.equal(r.halfDayFirmShortageHours, 2.63, '9 − 6h22m');
+  assert.equal(r.presentWorkedHours, 10);
+  assert.equal(r.totalWorkedHours, 10, 'the 6h22m firm day is NOT added to the pool (no double count)');
+  assert.equal(r.poolShortageHours, 0, 'the +1 OT is NOT consumed by the firm day');
+  assert.equal(r.shortageHours, 2.63, 'firm 2h38m deducted regardless of OT');
+});
+
+test('6h (5–7h band) WITH approved Early-Logout → poolable (not firm), no shortage', async () => {
+  const r = await build({
+    recs: [rec('d1', '2026-08-28', ['09:00', '15:00'])], firstDate: '2026-08-28', today: '2026-08-29',  // 6h
+    adjustments: [{ hr_attendancedate: '2026-08-28', hr_punchtype: 'early_logout', hr_status: 'approved', hr_adjustmenthours: '3' }],
+  });
+  assert.equal(r.halfDayFirmDays, 0, 'approved Early-Logout → not firm');
+  assert.equal(r.approvedEarlyLogoutHours, 3);
+  assert.equal(r.finalRequiredHours, 6, '9 − 3 permitted');
+  assert.equal(r.shortageHours, 0, 'worked 6h covers the adjusted 6h requirement');
+});
+
+test('6h (5–7h band) with PENDING Early-Logout → still FIRM (pending ≠ approved)', async () => {
+  const r = await build({
+    recs: [rec('d1', '2026-08-28', ['09:00', '15:00'])], firstDate: '2026-08-28', today: '2026-08-29',
+    adjustments: [{ hr_attendancedate: '2026-08-28', hr_punchtype: 'early_logout', hr_status: 'pending', hr_adjustmenthours: '3' }],
+  });
+  assert.equal(r.halfDayFirmDays, 1, 'a pending request is never treated as approved');
+  assert.equal(r.halfDayFirmShortageHours, 3, '9 − 6');
+  assert.equal(r.shortageHours, 3);
 });
 
 test('4h half-day WITH an approved Early-Logout (5h) → §Scenario 1 poolable, NO firm deduction', async () => {
