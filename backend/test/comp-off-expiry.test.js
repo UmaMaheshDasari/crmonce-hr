@@ -26,11 +26,14 @@ const addDays = (ds, n) => { const d = new Date(`${ds}T00:00:00Z`); d.setUTCDate
 
 let orig;
 beforeEach(() => {
-  orig = { create: d365.create, update: d365.update, getById: d365.getById, getList: d365.getList, resolved: payrollSettings.getResolved, ledger: leaveEngine.addLedgerEntry };
+  orig = { create: d365.create, update: d365.update, getById: d365.getById, getList: d365.getList, resolved: payrollSettings.getResolved, ledger: leaveEngine.addLedgerEntry, balance: leaveEngine.getBalance };
   payrollSettings.getResolved = async () => ({ compOff: { expiryDays: 45, autoEarn: true, employeeRaise: true } });
   leaveEngine.addLedgerEntry = async () => {};
+  // Nothing consumed → the sweep's reconcile pass is a no-op and genuinely-unused credits
+  // expire as before (balance ≥ a credit's days, so the ledger-aware guard does not fire).
+  leaveEngine.getBalance = async () => ({ compOff: { earned: 1, used: 0, balance: 1 } });
 });
-afterEach(() => { d365.create = orig.create; d365.update = orig.update; d365.getById = orig.getById; d365.getList = orig.getList; payrollSettings.getResolved = orig.resolved; leaveEngine.addLedgerEntry = orig.ledger; });
+afterEach(() => { d365.create = orig.create; d365.update = orig.update; d365.getById = orig.getById; d365.getList = orig.getList; payrollSettings.getResolved = orig.resolved; leaveEngine.addLedgerEntry = orig.ledger; leaveEngine.getBalance = orig.balance; });
 
 // ── 1. Pending auto Comp Off → expiry NULL (blank), even for an old worked date ──
 test('1. a PENDING comp-off is created with NO expiry', async () => {

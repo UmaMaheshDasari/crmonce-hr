@@ -313,7 +313,7 @@ async function attendanceVerification(id) {
 // ── approve / reject / cancel / expire ───────────────────────────────────────
 async function approve(id, approver, opts = {}) {
   const row = await getRaw(id);
-  if (['approved', 'expired', 'cancelled'].includes(row.hr_status)) { const e = new Error(`Comp Off is already ${row.hr_status}`); e.status = 409; throw e; }
+  if (['approved', 'expired', 'cancelled', 'used'].includes(row.hr_status)) { const e = new Error(`Comp Off is already ${row.hr_status}`); e.status = 409; throw e; }
   // Approver's Full/Half override — allowed ONLY while the request is still pending. A
   // finalized request (rejected/etc.) can never have its type changed.
   const wantType = opts && opts.dayType ? String(opts.dayType).toLowerCase() : '';
@@ -362,6 +362,7 @@ async function reverseEarned(row) {
 async function cancel(id, by, remarks) {
   const row = await getRaw(id);
   if (['cancelled', 'expired'].includes(row.hr_status)) return shape(row);
+  if (row.hr_status === 'used') { const e = new Error('This Comp Off has already been used and cannot be cancelled.'); e.status = 409; throw e; }
   await reverseEarned(row);
   await d365.update(COMP, id, { hr_status: 'cancelled', hr_ledgerlinked: 'false', hr_remarks: remarks || row.hr_remarks || '' });
   notifyUser(row.hr_employeeid, 'compoff:cancelled', { workedDate: row.hr_workeddate });
@@ -372,11 +373,24 @@ async function cancel(id, by, remarks) {
 async function expire(id) {
   const row = await getRaw(id);
   if (row.hr_status !== 'approved') return shape(row);
+  // LEDGER-AWARE GUARD — never reverse a credit the ledger has ALREADY consumed. If the
+  // available balance can no longer cover this credit's days, a `comp_off_used` entry has
+  // already spent it (markUsed failed / raced / did not match at approval). It was USED,
+  // not expired: reconcile the status to 'used' WITHOUT reversing `comp_off_earned`.
+  // Reversing here would subtract the credit a SECOND time (once as used, once as reversed
+  // earned), corrupting the earned/used breakdown and understating the balance. Repeat-safe:
+  // a 'used' row short-circuits at the guard above.
+  const days = num(row.hr_days) || 1;
+  const year = Number(row.hr_year) || Number(String(row.hr_workeddate || today()).slice(0, 4)) || new Date().getFullYear();
+  if (row.hr_ledgerlinked === 'true' && await isCompOffUsed(row.hr_employeeid, days, year)) {
+    await d365.update(COMP, id, { hr_status: 'used' });
+    audit({ category: 'Attendance', type: 'compoff_reconciled_used', title: 'Comp Off reconciled to Used (already consumed — expiry skipped)', name: row.hr_employeename, meta: { id, workedDate: row.hr_workeddate } });
+    return shape({ ...row, hr_status: 'used' });
+  }
   await reverseEarned(row);
   await d365.update(COMP, id, { hr_status: 'expired', hr_ledgerlinked: 'false' });
   // Notify the employee — in-app + email (both best-effort).
   notifyUser(row.hr_employeeid, 'compoff:expired', { workedDate: row.hr_workeddate, days: num(row.hr_days) });
-  const days = num(row.hr_days) || 1;
   emailEmployee(row.hr_employeeid,
     'Comp Off Expired',
     `<p>Hi ${row.hr_employeename || ''},</p><p>Your Comp Off of <b>${days} day(s)</b> earned for ${row.hr_workeddate || 'a worked day'} has <b>expired</b> and has been removed from your balance.</p><p>Comp Off must be used within the validity period after the worked date.</p>`);
@@ -397,10 +411,56 @@ async function edit(id, patch) {
 }
 
 /**
- * Expire any approved comp-off past its expiry date (mark Expired, reverse the
- * balance, notify email + in-app). Runs daily via cron and is also called
- * per-employee before a comp-off balance check so expired credits can never be
- * used. Best-effort. Pass an employeeId to scope to one employee.
+ * Idempotent reconciliation — make the credits in `used` status match what the LEDGER
+ * says has been consumed (`comp_off_used`), oldest-expiry-first (FIFO). This is the
+ * authoritative safety net for every case where the approval-time fast-path (markUsed)
+ * did not run or did not match: a failed/!matched status update, a concurrency race
+ * between two approvals, or a half-day/year mismatch. The consumed credits are flipped
+ * to `used` so the expiry sweep can never reverse a credit the ledger has already spent.
+ *
+ * Balance-NEUTRAL: it never writes the ledger (the balance is `earned − used`, driven
+ * entirely by ledger entries, so flipping a status changes nothing) and never un-marks a
+ * `used` credit. Idempotent: already-used credits consume the FIFO budget first, so a
+ * second run flips nothing new. Returns { ok, flipped } — `ok:false` signals the caller
+ * NOT to expire this scope (so a reconcile failure can never lead to a bad reversal).
+ */
+async function reconcileUsed(employeeId, year) {
+  const flipped = [];
+  try {
+    if (!employeeId) return { ok: true, flipped };
+    const yr = Number(year) || new Date().getFullYear();
+    const bal = await leaveEngine.getBalance(employeeId, yr);
+    let budget = num(bal?.compOff?.used);     // total days the ledger says are consumed
+    if (budget <= 0) return { ok: true, flipped };
+    const esc = String(employeeId).replace(/'/g, "''");
+    const { data } = await d365.getList(COMP, {
+      select: 'hr_compoffid,hr_days,hr_expirydate,hr_status',
+      filter: `hr_employeeid eq '${esc}' and hr_ledgerlinked eq 'true' and hr_year eq '${yr}' and (hr_status eq 'approved' or hr_status eq 'used')`,
+      top: 5000,
+    });
+    // FIFO: the oldest `budget` days' worth of credits are the consumed ones.
+    const rows = (data || []).slice().sort((a, b) =>
+      String(a.hr_expirydate || '9999-12-31').localeCompare(String(b.hr_expirydate || '9999-12-31')));
+    for (const r of rows) {
+      if (budget <= 0.0001) break;            // beyond the consumed portion → leave as approved
+      if (r.hr_status === 'approved') { await d365.update(COMP, r.hr_compoffid, { hr_status: 'used' }); flipped.push(r.hr_compoffid); }
+      budget -= (num(r.hr_days) || 1);
+    }
+    return { ok: true, flipped };
+  } catch (e) { global.logger?.warn?.(`[comp-off] reconcileUsed skipped: ${e.message}`); return { ok: false, flipped }; }
+}
+
+/**
+ * Expire any approved comp-off past its expiry date (mark Expired, reverse the balance,
+ * notify email + in-app). Runs daily via cron and is also called per-employee before a
+ * comp-off balance check so expired credits can never be used. Best-effort. Pass an
+ * employeeId to scope to one employee.
+ *
+ * Expiry is RECONCILE-THEN-EXPIRE: every affected (employee, year) is reconciled FIRST so
+ * a credit already consumed in the ledger is flipped to `used` and never reversed here.
+ * Only credits still `approved` after reconciliation (genuinely unused) are expired. If a
+ * scope's reconciliation fails, its expiry is DEFERRED (retried next run) — a reconcile
+ * failure must never lead to an incorrect reversal.
  */
 async function sweepExpired(employeeId) {
   try {
@@ -412,9 +472,23 @@ async function sweepExpired(employeeId) {
       select: 'hr_compoffid,hr_status,hr_expirydate,hr_ledgerlinked,hr_employeeid,hr_employeename,hr_days,hr_year,hr_workeddate',
       filter, top: 5000,
     });
+    const due = (data || []).filter(r => r.hr_expirydate && r.hr_expirydate < t);
+    if (!due.length) return 0;
+    // Reconcile each (employee, year) that has a due credit BEFORE expiring anything.
+    const yearOf = (r) => Number(r.hr_year) || Number(String(r.hr_workeddate || '').slice(0, 4)) || new Date().getFullYear();
+    const scopes = new Map();
+    for (const r of due) { const key = `${r.hr_employeeid}|${yearOf(r)}`; if (!scopes.has(key)) scopes.set(key, { emp: r.hr_employeeid, yr: yearOf(r) }); }
+    const okScopes = new Set();
+    const consumed = new Set();
+    for (const [key, s] of scopes) {
+      const { ok, flipped } = await reconcileUsed(s.emp, s.yr);
+      if (ok) { okScopes.add(key); for (const id of flipped) consumed.add(id); }
+    }
     let expired = 0;
-    for (const r of data || []) {
-      if (r.hr_expirydate && r.hr_expirydate < t) { await expire(r.hr_compoffid); expired++; }
+    for (const r of due) {
+      if (!okScopes.has(`${r.hr_employeeid}|${yearOf(r)}`)) continue;   // reconcile failed → defer, never risk a bad reversal
+      if (consumed.has(r.hr_compoffid)) continue;                      // consumed → now 'used' → never expire
+      await expire(r.hr_compoffid); expired++;                         // expire() still re-guards per-credit (defence in depth)
     }
     return expired;
   } catch { return 0; }
@@ -432,6 +506,43 @@ async function nextExpiry(employeeId) {
     const dates = (data || []).map(r => r.hr_expirydate).filter(d => d && d >= t).sort();
     return dates[0] || null;
   } catch { return null; }
+}
+
+/**
+ * Mark approved comp-off credit(s) as USED when an employee consumes them via an
+ * APPROVED comp-off leave. Picks the employee's live (approved + ledger-linked)
+ * credits oldest-expiry-first (FIFO — the soonest-to-expire credit is spent first)
+ * and flips hr_status to 'used' until the consumed days are covered.
+ *
+ * This does NOT touch the ledger: the balance is already reduced by the
+ * `comp_off_used` entry the leave flow writes, so earned−used stays correct. The
+ * only purpose here is to record WHICH credit was spent, so the expiry sweep —
+ * which only ever looks at `approved` rows — can never re-classify a consumed
+ * credit as `expired`.  A 'used' credit is excluded from this query, so the same
+ * credit can never be consumed twice. Best-effort — never throws, never blocks an
+ * approval (a credit that can't be matched simply stays approved; the balance is
+ * still correct because it is ledger-driven).
+ */
+async function markUsed(employeeId, days) {
+  try {
+    const need = num(days);
+    if (!employeeId || need <= 0) return 0;
+    const filter = `hr_status eq 'approved' and hr_employeeid eq '${String(employeeId).replace(/'/g, "''")}' and hr_ledgerlinked eq 'true'`;
+    const { data } = await d365.getList(COMP, {
+      select: 'hr_compoffid,hr_days,hr_expirydate,hr_status',
+      filter, top: 5000,
+    });
+    const rows = (data || []).slice().sort((a, b) =>
+      String(a.hr_expirydate || '9999-12-31').localeCompare(String(b.hr_expirydate || '9999-12-31')));
+    let covered = 0, marked = 0;
+    for (const r of rows) {
+      if (covered >= need) break;
+      await d365.update(COMP, r.hr_compoffid, { hr_status: 'used' });
+      covered += num(r.hr_days) || 1;
+      marked++;
+    }
+    return marked;
+  } catch (e) { global.logger?.warn?.(`[comp-off] markUsed skipped: ${e.message}`); return 0; }
 }
 
 // ── auto-detection (holiday / weekly-off work) ───────────────────────────────
@@ -665,6 +776,7 @@ async function remove(id, user) {
   if (role === 'super_admin' || role === 'hr_manager') { const e = new Error('Delete is not available for HR/Admin. Use Approve or Reject.'); e.status = 403; throw e; }
   if (user?.id && String(row.hr_employeeid) !== String(user.id)) { const e = new Error('You can only delete your own Comp Off.'); e.status = 403; throw e; }
   const status = row.hr_status;
+  if (status === 'used') { const e = new Error('This Comp Off has already been used and cannot be deleted.'); e.status = 409; throw e; }
   const days = num(row.hr_days) || 1;
   const year = Number(row.hr_year) || Number(String(row.hr_workeddate || today()).slice(0, 4)) || new Date().getFullYear();
   if (status === 'approved' && row.hr_ledgerlinked === 'true') {
@@ -680,4 +792,4 @@ async function remove(id, user) {
   return { deleted: true, id };
 }
 
-module.exports = { list, getRaw, shape, create, approve, reject, cancel, expire, edit, remove, verifyEligibility, attendanceVerification, isCompOffUsed, sweepExpired, nextExpiry, maybeAutoCompOff, scanRange, scanMonthCompOff, compOffDaysForHours, isEligibleHours, requestedDaysForType, approvedDaysForType, workedHoursForDate, validateManualCompOff, existsForDate, MIN_COMPOFF_HOURS, fmtHours };
+module.exports = { list, getRaw, shape, create, approve, reject, cancel, expire, edit, remove, verifyEligibility, attendanceVerification, isCompOffUsed, markUsed, reconcileUsed, sweepExpired, nextExpiry, maybeAutoCompOff, scanRange, scanMonthCompOff, compOffDaysForHours, isEligibleHours, requestedDaysForType, approvedDaysForType, workedHoursForDate, validateManualCompOff, existsForDate, MIN_COMPOFF_HOURS, fmtHours };

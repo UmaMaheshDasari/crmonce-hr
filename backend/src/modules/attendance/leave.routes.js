@@ -94,6 +94,11 @@ async function applyCompOffUsageOnApprove(current, { alreadyApproved = false } =
       kind: 'comp_off_used', category: 'compoff', days,
       effectiveDate: String(current.hr_fromdate || '').slice(0, 10), reason: 'Comp Off leave', createdBy: 'Leave',
     });
+    // Record WHICH credit was spent: flip the consumed approved credit(s) to 'used'
+    // (oldest-expiry-first). Keeps the expiry sweep — which only touches 'approved'
+    // rows — from ever re-classifying a used credit as 'expired'. Ledger-neutral, so
+    // the balance is unchanged. Best-effort (markUsed never throws).
+    await compOffSvc.markUsed(current._hr_hremployee_value, days);
   } catch (e) { global.logger?.warn?.(`[leave] comp-off usage ledger skipped: ${e.message}`); }
 }
 
