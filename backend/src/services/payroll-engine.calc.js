@@ -75,9 +75,12 @@ function computePayrollEngine({ earnings = {}, settings = {}, overrides = {}, at
   const gross = round(baseGross + overtimePay);
 
   // ── LOP ──
-  // LOP prorates the attendance-deduction basis (which EXCLUDES one-time Bonus), so a day of
-  // Loss-Of-Pay never reduces the Bonus component.
-  const perDay = perDaySalary(lopBaseGross, { lopBasis: settings.lopBasis, salaryWorkingDays, calendarDays });
+  // LOP requires a real Basic Salary. If Basic is zero / missing / null / empty / invalid
+  // (e.basic is 0 after coercion, or negative), LOP is ZERO — we never fall back to prorating
+  // the Bonus or recurring allowances as a stand-in for an unavailable Basic. When Basic > 0,
+  // LOP prorates lopBaseGross (which EXCLUDES one-time Bonus), so LOP never reduces the Bonus.
+  const lopEligible = e.basic > 0;
+  const perDay = lopEligible ? perDaySalary(lopBaseGross, { lopBasis: settings.lopBasis, salaryWorkingDays, calendarDays }) : 0;
   const lop = round(perDay * lopDays);
 
   // ── Statutory deductions (override → setting) ──

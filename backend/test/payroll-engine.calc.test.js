@@ -176,6 +176,45 @@ test('legacy unchanged (regression): without extraAllowancesDeductible, allowanc
   assert.strictEqual(r.lop, Math.round((31000 / 26) * 2));    // engine rounds perDay×days, not perDay then ×days
 });
 
+// ── LOP eligibility: a real Basic Salary is required; zero/missing/null → LOP is 0 ──────
+test('LOP eligibility: Basic 26000 + one-time Bonus 5000 + 2 LOP days → LOP 2000 (Basic present)', () => {
+  const r = computePayrollEngine({
+    earnings: { basic: 26000 }, settings: NO_STAT,
+    extraAllowances: 5000, extraAllowancesDeductible: 0,
+    attendance: { salaryWorkingDays: 26, lopDays: 2, calendarDays: 30 },
+  });
+  assert.strictEqual(r.lop, 2000);
+  assert.strictEqual(r.extraAllowances, 5000);   // Bonus unchanged
+  assert.strictEqual(r.gross, 31000);
+});
+
+for (const [label, basic] of [['zero', 0], ['missing/undefined', undefined], ['null', null], ['empty string', ''], ['non-numeric', 'abc']]) {
+  test(`LOP eligibility: Basic ${label} + Bonus 5000 → LOP 0 (no Bonus/allowance fallback)`, () => {
+    const r = computePayrollEngine({
+      earnings: { basic, hra: 4000 }, settings: NO_STAT,   // note: other earnings present, still no LOP
+      extraAllowances: 5000, extraAllowancesDeductible: 5000,  // even if the bonus were "deductible"
+      attendance: { salaryWorkingDays: 26, lopDays: 2, calendarDays: 30 },
+    });
+    assert.strictEqual(r.lop, 0, 'LOP must be 0 when Basic is unavailable');
+    assert.strictEqual(r.perDay, 0, 'per-day LOP rate is 0 when Basic is unavailable');
+    assert.strictEqual(r.extraAllowances, 5000, 'Bonus remains unchanged');
+    // Bonus (and other earnings) are still paid in Gross; only LOP is suppressed.
+    assert.strictEqual(r.gross, 9000);   // 0 basic + 4000 hra + 5000 bonus
+  });
+}
+
+test('LOP eligibility: positive Basic WITH recurring allowances → existing LOP calculation preserved', () => {
+  // Recurring (deductible) allowance stays in the LOP base when Basic > 0.
+  const r = computePayrollEngine({
+    earnings: { basic: 20000, hra: 6000 }, settings: NO_STAT,
+    extraAllowances: 5000, extraAllowancesDeductible: 5000,   // recurring allowance (in LOP base)
+    attendance: { salaryWorkingDays: 26, lopDays: 2, calendarDays: 30 },
+  });
+  const base = 20000 + 6000 + 5000;                 // 31000
+  assert.strictEqual(r.lop, Math.round((base / 26) * 2));
+  assert.strictEqual(r.gross, 31000);
+});
+
 test('everything together: LOP + advance + overrides is internally consistent', () => {
   const r = computePayrollEngine({
     earnings: EARN, settings: SETTINGS,
