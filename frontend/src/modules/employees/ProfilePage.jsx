@@ -421,7 +421,7 @@ export default function ProfilePage() {
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-6 gap-y-3.5">
                   {[
-                    hrView && ['Employee Code', emp._empcode || emp.hr_etimecode],
+                    hrView && ['eTime Code', emp._empcode || emp.hr_etimecode],
                     ['Department', emp.hr_department],
                     ['Designation', emp.hr_designation],
                     ['Reporting Manager', managerName],

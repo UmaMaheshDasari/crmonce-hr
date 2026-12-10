@@ -271,7 +271,7 @@ function buildEmailHtml(type, ctx, greetingText, ccCount = 0) {
 
 // ── employee scan ─────────────────────────────────────────────────────────────
 const EMP_SELECT = 'hr_hremployeeid,hr_hremployee1,hr_email,hr_department,hr_designation,hr_status,hr_joiningdate';
-const EMP_OPT = 'hr_dob,hr_maritalstatus,hr_marriagedate,hr_photourl,hr_personalphotourl,hr_photoremoved,hr_employeeid,hr_employeecode,hr_etimecode';
+const EMP_OPT = 'hr_dob,hr_maritalstatus,hr_marriagedate,hr_photourl,hr_personalphotourl,hr_photoremoved,hr_employeeid,hr_etimecode';
 
 async function activeEmployees() {
   const { data } = await d365.getListOptional(EMP, {
@@ -283,7 +283,7 @@ async function activeEmployees() {
 const shapePublic = (e, extra = {}) => ({
   id: e.hr_hremployeeid,
   name: e.hr_hremployee1 || 'Employee',
-  employeeId: e.hr_employeeid || e.hr_employeecode || e.hr_etimecode || '',
+  employeeId: e.hr_employeeid || e.hr_etimecode || '',
   department: e.hr_department || '',
   designation: e.hr_designation || '',
   photo: resolvePhoto(e),

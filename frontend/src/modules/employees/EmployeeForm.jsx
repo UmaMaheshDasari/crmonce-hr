@@ -195,7 +195,7 @@ export default function EmployeeForm() {
           <div className="p-6">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
               <Field label="Employee ID" name="hr_employeeid" placeholder="EMP1039 (from eTime)" register={register} errors={errors} />
-              <Field label="Employee Code (eTime device)" name="hr_etimecode" placeholder="40" register={register} errors={errors} />
+              <Field label="eTime Code (device)" name="hr_etimecode" placeholder="40" register={register} errors={errors} />
               <SelectField label="Reporting Manager" name="managerId" register={register}>
                 <option value="">— None —</option>
                 {managers.map(m => <option key={m.hr_hremployeeid} value={m.hr_hremployeeid}>{m.hr_hremployee1}</option>)}

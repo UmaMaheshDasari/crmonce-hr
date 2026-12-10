@@ -138,7 +138,7 @@ async function monthlyUsage(employeeId, month, requestType) {
 }
 
 // ── email helpers (best-effort; never throw / block) ──────────────────────────
-async function getEmployee(id) { try { return await d365.getByIdOptional(EMP, id, { select: 'hr_email,hr_hremployee1,hr_department', optionalSelect: '_hr_manager_value,hr_employeeid,hr_employeecode,hr_etimecode' }); } catch { return null; } }
+async function getEmployee(id) { try { return await d365.getByIdOptional(EMP, id, { select: 'hr_email,hr_hremployee1,hr_department', optionalSelect: '_hr_manager_value,hr_employeeid,hr_etimecode' }); } catch { return null; } }
 // The employee's reporting-manager email (for policy approval notifications). '' if none.
 // Note: this HRMS has no distinct "manager" login role — HR/Admin perform approvals — so the
 // manager is notified for awareness while the authorized decision is made via the approve/
@@ -585,7 +585,7 @@ async function notifyEarlyLogoutApprovalRequired(record = {}) {
     const emp = await getEmployee(employeeId);
     const empName = record.employeeName || record.hr_employeename || emp?.hr_hremployee1 || 'Employee';
     const department = emp?.hr_department || '—';
-    const empCode = emp?.hr_employeecode || emp?.hr_employeeid || employeeId;
+    const empCode = emp?.hr_employeeid || emp?.hr_etimecode || employeeId;
     const logoutTime = record.actualTime || record.hr_actualtime || '—';
     const reason = record.reason || record.hr_reason || '—';
     const appliedAt = record.createdOn || record.createdon
