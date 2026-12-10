@@ -311,6 +311,12 @@ async function runGeneration({ month, year, employeeIds } = {}) {
       const extraAllowancesList = (Array.isArray(structure.customAllowances) ? structure.customAllowances : [])
         .filter((a) => salaryStructure.appliesToPeriod(a, month, year));
       const extraAllowancesTotal = extraAllowancesList.reduce((s, a) => s + (Number(a && a.amount) || 0), 0);
+      // Deductible portion = RECURRING named allowances only. One-time / period-scoped
+      // allowances (e.g. a Diwali Bonus) are excluded from the attendance-deduction (LOP)
+      // basis, so Half-Day/LOP shortages never shave the Bonus — it is paid in full.
+      const recurringAllowancesTotal = extraAllowancesList
+        .filter((a) => !salaryStructure.isOneTime(a))
+        .reduce((s, a) => s + (Number(a && a.amount) || 0), 0);
       const overrides = { pfApplicable: structure.pfApplicable, pfAmount: structure.pfAmount, professionalTax: structure.professionalTax, incomeTax: structure.incomeTax, otherDeductions: structure.otherDeductions };
 
       const att = await computeMonthFacts(emp.hr_hremployeeid, month, year, settings);
@@ -358,7 +364,7 @@ async function runGeneration({ month, year, employeeIds } = {}) {
 
       // The one engine: Gross − PF − PT − TDS − LOP − Hour-Shortage − Advance − Other = Net.
       const c = computePayrollEngine({
-        earnings, extraAllowances: extraAllowancesTotal, settings, overrides, advance: advanceRecovery, professionalTax: ptAmount,
+        earnings, extraAllowances: extraAllowancesTotal, extraAllowancesDeductible: recurringAllowancesTotal, settings, overrides, advance: advanceRecovery, professionalTax: ptAmount,
         attendance: { salaryWorkingDays: att.workingDays, lopDays: lopDaysForEngine, calendarDays: att.calendarDays, overtimeHours: att.overtimeHours },
         hourShortageDeduction,
       });

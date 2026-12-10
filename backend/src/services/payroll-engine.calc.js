@@ -38,13 +38,20 @@ function perDaySalary(gross, { lopBasis, salaryWorkingDays, calendarDays }) {
  * @param {number} [p.advance]         advance-salary recovery this month
  * @returns full itemised breakdown
  */
-function computePayrollEngine({ earnings = {}, settings = {}, overrides = {}, attendance = {}, advance = 0, professionalTax: resolvedPT = null, hourShortageDeduction = 0, extraAllowances = 0 } = {}) {
+function computePayrollEngine({ earnings = {}, settings = {}, overrides = {}, attendance = {}, advance = 0, professionalTax: resolvedPT = null, hourShortageDeduction = 0, extraAllowances = 0, extraAllowancesDeductible } = {}) {
   // ── Earnings ──
   const e = {};
   for (const k of EARNING_KEYS) e[k] = round(earnings[k]);
   // Σ named/additional allowances (Bonus, Food, …) — part of Gross, but NOT the PT base.
   const extra = Math.max(0, round(extraAllowances));
-  const baseGross = EARNING_KEYS.reduce((s, k) => s + e[k], 0) + extra;
+  // Deductible portion of the named allowances = the base that attendance deductions (LOP)
+  // may prorate. One-time / period-scoped allowances (e.g. a Diwali Bonus) are EXCLUDED here
+  // so they are paid in full and never shaved by a Half-Day/LOP shortage. Defaults to `extra`
+  // (full) when the caller does not distinguish, preserving legacy behaviour.
+  const extraDeductible = Math.max(0, round(extraAllowancesDeductible === undefined ? extra : extraAllowancesDeductible));
+  const fixedEarnings = EARNING_KEYS.reduce((s, k) => s + e[k], 0);
+  const baseGross = fixedEarnings + extra;                 // full Gross basis (incl. Bonus) for pay + OT
+  const lopBaseGross = fixedEarnings + extraDeductible;    // attendance-deduction basis (excl. one-time Bonus)
   // PT base excludes Other Allowance + named allowances + overtime (business rule).
   const ptBase = PT_BASE_KEYS.reduce((s, k) => s + e[k], 0);
 
@@ -68,7 +75,12 @@ function computePayrollEngine({ earnings = {}, settings = {}, overrides = {}, at
   const gross = round(baseGross + overtimePay);
 
   // ── LOP ──
-  const perDay = perDaySalary(baseGross, { lopBasis: settings.lopBasis, salaryWorkingDays, calendarDays });
+  // LOP requires a real Basic Salary. If Basic is zero / missing / null / empty / invalid
+  // (e.basic is 0 after coercion, or negative), LOP is ZERO — we never fall back to prorating
+  // the Bonus or recurring allowances as a stand-in for an unavailable Basic. When Basic > 0,
+  // LOP prorates lopBaseGross (which EXCLUDES one-time Bonus), so LOP never reduces the Bonus.
+  const lopEligible = e.basic > 0;
+  const perDay = lopEligible ? perDaySalary(lopBaseGross, { lopBasis: settings.lopBasis, salaryWorkingDays, calendarDays }) : 0;
   const lop = round(perDay * lopDays);
 
   // ── Statutory deductions (override → setting) ──
