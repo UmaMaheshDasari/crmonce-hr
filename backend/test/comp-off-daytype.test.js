@@ -65,17 +65,18 @@ test('shape: hr_days 1 → Full, 0.5 → Half (type visible in history)', () => 
 
 // ── approve() end-to-end: the FINAL type drives the balance credit ────────────
 function stubApprove({ status = 'pending', type = 'manual', days = '1' } = {}) {
-  const orig = { getById: d365.getById, update: d365.update, addLedgerEntry: leaveEngine.addLedgerEntry, getResolved: payrollSettings.getResolved };
+  const orig = { getById: d365.getById, update: d365.update, getList: d365.getList, addLedgerEntry: leaveEngine.addLedgerEntry, getResolved: payrollSettings.getResolved };
   const captured = { ledgerDays: null, updated: null };
   d365.getById = async () => ({
     hr_compoffid: 'C1', hr_employeeid: 'E1', hr_employeename: 'Emp', hr_year: '2026',
     hr_type: type, hr_workeddate: '2026-08-15', hr_days: days, hr_status: status, hr_ledgerlinked: 'false',
   });
   d365.update = async (_e, _id, body) => { captured.updated = body; return {}; };
+  d365.getList = async () => ({ data: [] });   // healthy ledger read → no existing earned entry (confirmed absent)
   leaveEngine.addLedgerEntry = async (e) => { captured.ledgerDays = e.days; return {}; };
   payrollSettings.getResolved = async () => ({ compOff: { expiryDays: 45 } });
   const restore = () => {
-    d365.getById = orig.getById; d365.update = orig.update;
+    d365.getById = orig.getById; d365.update = orig.update; d365.getList = orig.getList;
     leaveEngine.addLedgerEntry = orig.addLedgerEntry; payrollSettings.getResolved = orig.getResolved;
   };
   return { captured, restore };

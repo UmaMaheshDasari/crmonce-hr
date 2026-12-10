@@ -32,6 +32,8 @@ router.get('/', async (req, res, next) => {
   try {
     const employeeId = isHR(req.user) ? (req.query.employeeId || undefined) : req.user.id;
     if (isHR(req.user)) { compOff.sweepExpired().catch(() => {}); }   // best-effort lazy expiry
+    // Best-effort self-heal of missing earned ledger entries for the viewed employee.
+    if (employeeId) { compOff.reconcileEarned(employeeId, Number(req.query.year) || new Date().getFullYear()).catch(() => {}); }
     const rows = await withTable(() => compOff.list({ employeeId, year: req.query.year, status: req.query.status }));
     res.json({ data: rows, count: rows.length });
   } catch (err) { next(err); }
@@ -42,6 +44,10 @@ router.get('/balance', async (req, res, next) => {
   try {
     const employeeId = isHR(req.user) ? (req.query.employeeId || req.user.id) : req.user.id;
     const year = Number(req.query.year) || new Date().getFullYear();
+    // Self-heal: ensure every approved/used credit has its comp_off_earned ledger entry
+    // before reading the (ledger-driven) balance, so a valid approved credit is always
+    // reflected. Idempotent & best-effort — never blocks the balance read.
+    try { await compOff.reconcileEarned(employeeId, year); } catch (_) {}
     const bal = await leaveEngine.getBalance(employeeId, year);
     res.json({ compOff: bal.compOff, year });
   } catch (err) { next(err); }

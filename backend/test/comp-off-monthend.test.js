@@ -214,8 +214,10 @@ test('17. approving a pending comp-off writes a comp_off_earned ledger entry', a
   const origById = d365.getById, origUpd = d365.update, origLedger = leaveEngine.addLedgerEntry;
   const pending = { hr_compoffid: 'x1', hr_employeeid: EMP, hr_employeename: 'V', hr_year: '2026', hr_days: '1', hr_workeddate: HOLIDAY, hr_status: 'pending', hr_ledgerlinked: 'false' };
   const ledgerCalls = [];
+  const origList = d365.getList;
   d365.getById = async () => pending;
   d365.update = async () => ({});
+  d365.getList = async () => ({ data: [] });   // healthy ledger read → earned entry confirmed absent
   leaveEngine.addLedgerEntry = async (e) => { ledgerCalls.push(e); };
   try {
     await compOff.approve('x1', { name: 'HR' });

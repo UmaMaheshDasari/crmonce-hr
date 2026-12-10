@@ -93,6 +93,11 @@ async function applyCompOffUsageOnApprove(current, { alreadyApproved = false } =
       kind: 'comp_off_used', category: 'compoff', days,
       effectiveDate: String(current.hr_fromdate || '').slice(0, 10), reason: 'Comp Off leave', createdBy: 'Leave',
     });
+    // Record WHICH credit was spent: flip the consumed approved credit(s) to 'used'
+    // (oldest-expiry-first). Keeps the expiry sweep — which only touches 'approved'
+    // rows — from ever re-classifying a used credit as 'expired'. Ledger-neutral, so
+    // the balance is unchanged. Best-effort (markUsed never throws).
+    await compOffSvc.markUsed(current._hr_hremployee_value, days);
   } catch (e) { global.logger?.warn?.(`[leave] comp-off usage ledger skipped: ${e.message}`); }
 }
 
@@ -523,6 +528,9 @@ router.post('/', async (req, res, next) => {
       try { await compOffSvc.sweepExpired(req.user.id); } catch (_) {}
       try {
         const yr = Number(String(fromDate).slice(0, 4)) || new Date().getFullYear();
+        // Heal any approved credit missing its earned ledger entry so eligibility reflects
+        // the true available balance (idempotent, best-effort).
+        try { await compOffSvc.reconcileEarned(req.user.id, yr); } catch (_) {}
         const bal = await leaveEngine.getBalance(req.user.id, yr);
         if ((bal.compOff?.balance || 0) < coDays) {
           return res.status(400).json({ error: `Insufficient Comp Off balance. Available: ${bal.compOff?.balance || 0} day(s), requested ${coDays}.` });
@@ -1029,6 +1037,9 @@ router.get('/balance', async (req, res, next) => {
     const isHR = HR_ROLES.includes(req.user.role);
     const employeeId = isHR ? (req.query.employeeId || req.user.id) : req.user.id;
     const year = Number(req.query.year) || new Date().getFullYear();
+    // Self-heal missing comp_off_earned ledger entries so an approved credit is always
+    // reflected in the comp-off balance card. Idempotent & best-effort — never blocks.
+    try { await compOffSvc.reconcileEarned(employeeId, year); } catch (_) {}
     const balance = await leaveEngine.getBalance(employeeId, year);
     // Enrich for the dashboard: nearest comp-off expiry + Earned Leave (only surfaced
     // when enabled in Payroll Settings). Best-effort — never breaks the balance read.
