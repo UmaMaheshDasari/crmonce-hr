@@ -51,7 +51,9 @@ function clampedDays(leave, year) {
   const to = String(leave.hr_todate || '').slice(0, 10) || from;
   const ys = `${year}-01-01`, ye = `${year}-12-31`;
   if (to < ys || from > ye) return 0;                 // no overlap with the year
-  const full = num(resolveDays(leave.hr_days, from, to));
+  // Pass the half-day flag so a half-day leave counts as 0.5 (not 1.0) — keeps leave
+  // USAGE in half-day units, distinct from a full-day leave unit.
+  const full = num(resolveDays(leave.hr_days, from, to, leave.hr_halfday));
   const cf = from < ys ? ys : from;
   const ct = to > ye ? ye : to;
   const totalCal = daysInclusive(from, to);
@@ -155,8 +157,11 @@ async function fetchLeaves(year) {
   const approved = toValue('hr_leave_status', 'approved');
   const pending = toValue('hr_leave_status', 'pending');
   const lo = `${Number(year) - 1}-01-01`, hi = `${year}-12-31`;
-  const { data } = await d365.getList(LEAVE, {
-    select: 'hr_days,hr_fromdate,hr_todate,hr_status,hr_leavetype,hr_usecompoff,_hr_hremployee_value',
+  // hr_halfday is an optional (not-always-provisioned) column → getListOptional degrades
+  // gracefully if it is missing, so a half-day leave is scored 0.5 wherever it exists.
+  const { data } = await d365.getListOptional(LEAVE, {
+    select: 'hr_days,hr_fromdate,hr_todate,hr_status,hr_leavetype,_hr_hremployee_value',
+    optionalSelect: 'hr_usecompoff,hr_halfday',
     filter: `(hr_status eq ${approved} or hr_status eq ${pending}) and hr_fromdate ge ${lo} and hr_fromdate le ${hi}`,
     top: 5000,
   });

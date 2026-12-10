@@ -52,7 +52,7 @@ function summarizeEmployee(sessions = [], { working = 0, approvedLeaveByDate = n
     const v = approvedLeaveByDate && typeof approvedLeaveByDate.get === 'function' ? approvedLeaveByDate.get(String(date || '').slice(0, 10)) : 0;
     return Math.min(1, Math.max(0, Number(v) || 0));
   };
-  let present = 0, half = 0, incomplete = 0, inProgress = 0, attended = 0, eff = 0, brk = 0, ot = 0;
+  let present = 0, half = 0, halfCount = 0, incomplete = 0, inProgress = 0, attended = 0, eff = 0, brk = 0, ot = 0;
   const missingPunchDetails = [];
   for (const c of sessions) {
     if ((c.count || 0) > 0) attended++;                 // any punch → a day with activity
@@ -63,7 +63,11 @@ function summarizeEmployee(sessions = [], { working = 0, approvedLeaveByDate = n
     // Standalone Half Day = a half-day attendance NOT covered by approved leave (0.5 indicator).
     // A half-day covered by approved leave (half or full) is NOT a standalone Half Day — its
     // worked part is Present and its leave part is Approved Leave.
-    if (c.status === 'half_day') { if (approvedFrac === 0) half = round2(half + 0.5); }
+    // `halfCount` = COUNT of every half-day attendance record (regardless of approved-leave
+    // coverage), so the Half Day summary CARD equals the number of rows the attendance table
+    // shows under `hr_status === 'half_day'`. `half` stays the 0.5-weighted day-unit used for
+    // payable/leave day math (approved-leave-covered half days excluded from it).
+    if (c.status === 'half_day') { halfCount++; if (approvedFrac === 0) half = round2(half + 0.5); }
     // in_progress (today's live open session) is its OWN bucket — NEVER lumped into Incomplete.
     // A finalized odd/missing-punch day is 'incomplete' (a separate bucket).
     else if (c.status === 'incomplete') incomplete++;
@@ -83,7 +87,7 @@ function summarizeEmployee(sessions = [], { working = 0, approvedLeaveByDate = n
   // CARD stays identical to the Absent LIST (/absentees). This is the fallback for direct callers.
   const absent = Math.max(0, round2(working - attended - approvedTotal));
   return {
-    present, half, incomplete, inProgress, attended, absent, missingPunchDetails,
+    present, half, halfCount, incomplete, inProgress, attended, absent, missingPunchDetails,
     effectiveHours: round2(eff), breakHours: round2(brk), overtimeHours: round2(ot),
   };
 }

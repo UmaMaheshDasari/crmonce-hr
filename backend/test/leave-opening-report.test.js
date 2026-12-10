@@ -91,6 +91,21 @@ test('fractional half-day leave is honored', () => {
   assert.equal(r.sickRemaining, 5.5);
 });
 
+// ── 8b. hr_halfday flag → half-day UNIT, distinct from a full-day leave ───
+test('clampedDays: a half-day leave (hr_halfday flag) counts as 0.5, not 1.0', () => {
+  const half = lv(T.casual, '2026-07-01', '2026-07-01', 1, { hr_halfday: true });
+  assert.equal(rpt.clampedDays(half, 2026), 0.5);   // flag wins over the stored hr_days=1
+  const full = lv(T.casual, '2026-07-01', '2026-07-01', 1);
+  assert.equal(rpt.clampedDays(full, 2026), 1);     // no flag → full-day unit
+});
+
+test('half-day leave row: taken is 0.5, remaining reduced by 0.5', () => {
+  const r = rpt.computeUsageRow({ employee: emp('A'), policy: POLICY, year: YEAR,
+    approvedLeaves: [lv(T.casual, '2026-07-01', '2026-07-01', 1, { hr_halfday: true })] });
+  assert.equal(r.casualTaken, 0.5);
+  assert.equal(r.casualRemaining, 11.5);
+});
+
 // ── 9a. Year-boundary clamp (pure) ────────────────────────────────────
 test('clampedDays counts only the in-year portion of a boundary-crossing leave', () => {
   const leave = lv(T.casual, '2025-12-30', '2026-01-02', 4);   // 4 calendar days total
@@ -153,17 +168,18 @@ test('buildSummary counts approved+pending, excludes rejected+cancelled', async 
   d365.getListOptional = async (entity) => {
     if (entity === E.employee) return { data: [emp(A, 'Alice')] };
     if (entity === E.payroll) return { data: [] };
-    return { data: [] };
-  };
-  d365.getList = async (entity, opts) => {
     if (entity === E.leave) {
       // The service must have filtered to approved+pending only; return that mix.
       // (Rejected/cancelled rows would never be returned by the real filter.)
+      // Leaves are fetched via getListOptional so the optional hr_halfday column degrades safely.
       return { data: [
         { ...lv(T.casual, '2026-03-02', '2026-03-03', 2), hr_status: S.approved, _hr_hremployee_value: A },
         { ...lv(T.sick, '2026-04-01', '2026-04-01', 1), hr_status: S.pending, _hr_hremployee_value: A },
       ] };
     }
+    return { data: [] };
+  };
+  d365.getList = async (entity, opts) => {
     if (entity === E.leaveLedger) return { data: [] };
     return { data: [] };
   };
@@ -191,11 +207,11 @@ test('buildSummary leave filter restricts to approved+pending statuses', async (
   const realOpeningList = openingSvc.list, realResolved = payrollSettings.getResolved;
   payrollSettings.getResolved = async () => ({ leavePolicy: POLICY });
   openingSvc.list = async () => [];
-  d365.getListOptional = async () => ({ data: [] });
-  d365.getList = async (entity, opts) => {
+  d365.getListOptional = async (entity, opts) => {
     if (entity === E.leave) captured = opts.filter;
     return { data: [] };
   };
+  d365.getList = async () => ({ data: [] });
   try {
     await rpt.buildSummary({ year: YEAR });
     assert.ok(captured.includes(String(S.approved)), 'filter must include approved status');

@@ -964,12 +964,12 @@ async function buildRangeSummary(from, to, { targetId, department, designation }
   });
 
   const totals = perEmployee.reduce((t, p) => {
-    t.present += p.summary.present; t.half += p.summary.half; t.incomplete += p.summary.incomplete; t.inProgress += p.summary.inProgress;
+    t.present += p.summary.present; t.half += p.summary.half; t.halfCount += (p.summary.halfCount || 0); t.incomplete += p.summary.incomplete; t.inProgress += p.summary.inProgress;
     t.attended += p.summary.attended; t.absent += p.summary.absent;
     t.leaveApproved += p.approvedDays; t.leavePending += p.pendingDays;
     t.effectiveHours += p.summary.effectiveHours; t.overtimeHours += p.summary.overtimeHours;
     return t;
-  }, { present: 0, half: 0, incomplete: 0, inProgress: 0, attended: 0, absent: 0, leaveApproved: 0, leavePending: 0, effectiveHours: 0, overtimeHours: 0, employees: perEmployee.length });
+  }, { present: 0, half: 0, halfCount: 0, incomplete: 0, inProgress: 0, attended: 0, absent: 0, leaveApproved: 0, leavePending: 0, effectiveHours: 0, overtimeHours: 0, employees: perEmployee.length });
   totals.leave = totals.leaveApproved;                       // back-compat: "Leave" column = approved working days
   totals.leaveApplied = totals.leaveApproved + totals.leavePending;
 
@@ -1001,7 +1001,7 @@ router.get('/stats', requireAnyPermission('attendance.view'), async (req, res, n
     res.json({
       from, to,
       calendar: rc.calendar, working: rc.working, holidays: rc.holidays, weeklyOff: rc.weeklyOff,
-      present: totals.present, halfDay: totals.half, incomplete: totals.incomplete, inProgress: totals.inProgress,
+      present: totals.present, halfDay: totals.halfCount, incomplete: totals.incomplete, inProgress: totals.inProgress,
       absent: totals.absent, leave: totals.leave, attended: totals.attended,
       // Leave summary (respects the same employee/department/date filters).
       leaveApplied: totals.leaveApplied, leavePending: totals.leavePending, leaveApproved: totals.leaveApproved,
@@ -1225,7 +1225,7 @@ router.get('/export', requireAnyPermission('attendance.view'), async (req, res, 
     for (const { emp: e, approvedDays, working, summary: s } of perEmployee) {
       sum.addRow({
         emp: e.hr_hremployee1 || 'Employee', dept: e.hr_department || '', desig: e.hr_designation || '',
-        cal: rc.calendar, wd: working, present: s.present, half: s.half, absent: s.absent,
+        cal: rc.calendar, wd: working, present: s.present, half: s.halfCount, absent: s.absent,
         leave: approvedDays, hol: rc.holidays, woff: rc.weeklyOff, incomplete: s.incomplete,
         missing: s.missingPunchDetails.length ? s.missingPunchDetails.join('\n') : 'None',
         eff: fmtDur(s.effectiveHours), brk: fmtDur(s.breakHours), ot: fmtDur(s.overtimeHours),

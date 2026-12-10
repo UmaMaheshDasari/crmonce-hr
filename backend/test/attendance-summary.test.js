@@ -41,6 +41,33 @@ test('summarizeEmployee: counts + absent = working - attended - leave', () => {
   assert.strictEqual(s.breakHours, 1.5);
 });
 
+test('summarizeEmployee: halfCount = COUNT of half-day records (card == table), 4 half-days → 4', () => {
+  const sessions = [
+    { count: 2, status: 'half_day', effectiveHours: 3, date: '2026-12-02' },
+    { count: 2, status: 'half_day', effectiveHours: 3, date: '2026-12-06' },
+    { count: 2, status: 'half_day', effectiveHours: 3, date: '2026-12-08' },
+    { count: 2, status: 'half_day', effectiveHours: 3, date: '2026-12-09' },
+    { count: 2, status: 'present', effectiveHours: 9, date: '2026-12-10' },
+  ];
+  const s = summarizeEmployee(sessions, { working: 23 });
+  assert.strictEqual(s.halfCount, 4);     // CARD count — matches the 4 rows the table shows
+  assert.strictEqual(s.half, 2);          // day-unit weight (0.5 × 4) — kept for payable/leave math
+});
+
+test('summarizeEmployee: an approved-leave-covered half-day still counts in halfCount (card == table)', () => {
+  // A half-day whose date is fully covered by approved leave is NOT a standalone `half`
+  // (its worked part is Present), but the attendance table still shows a half_day ROW, so
+  // the CARD (halfCount) must include it.
+  const approvedLeaveByDate = new Map([['2026-12-08', 1]]);
+  const sessions = [
+    { count: 2, status: 'half_day', effectiveHours: 3, date: '2026-12-08' },
+    { count: 2, status: 'half_day', effectiveHours: 3, date: '2026-12-09' },
+  ];
+  const s = summarizeEmployee(sessions, { working: 23, approvedLeaveByDate });
+  assert.strictEqual(s.halfCount, 2);     // both half_day rows counted (matches the table)
+  assert.strictEqual(s.half, 0.5);        // only the uncovered one is a standalone day-unit half
+});
+
 test('summarizeEmployee: no attendance → working days absent (minus leave)', () => {
   const s = summarizeEmployee([], { working: 23, leaveDays: 2 });
   assert.strictEqual(s.attended, 0);
