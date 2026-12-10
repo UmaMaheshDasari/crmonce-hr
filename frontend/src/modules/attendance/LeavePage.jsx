@@ -17,6 +17,7 @@ function canonicalLeaveStatus(leave) {
 }
 import LeaveBalance from './LeaveBalance';
 import { CertUploader, CertReview } from '../../components/MedicalCertificate';
+import SupportingDocUploader from '../../components/SupportingDocUploader';
 import { useAuth } from '../../context/AuthContext';
 import { format, subDays } from 'date-fns';
 import { leaveDuration } from '../../utils/leave-duration';
@@ -713,6 +714,13 @@ function ApplyLeaveModal({ onClose, editLeave }) {
                 </div>
               )}
             </div>
+          )}
+
+          {/* Optional supporting document — Casual Leave & LOP only (never required).
+              Sick Leave is intentionally excluded (it uses the mandatory Medical
+              Certificate flow above, unchanged). */}
+          {(form.type === 'Casual Leave' || form.type === 'LOP') && (
+            <SupportingDocUploader from={form.from} to={form.to} doc={certDoc} onChange={setCertDoc} leaveType={form.type} />
           )}
 
           {/* Reason */}
