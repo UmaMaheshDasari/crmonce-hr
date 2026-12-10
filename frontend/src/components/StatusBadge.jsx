@@ -6,7 +6,7 @@ const STATUS = {
   active: { label: 'Active', cls: 'bg-emerald-50 text-emerald-700 ring-emerald-600/20', dot: 'bg-emerald-500' },
   inactive: { label: 'Inactive', cls: 'bg-gray-100 text-gray-600 ring-gray-500/20', dot: 'bg-gray-400' },
   pending: { label: 'Pending', cls: 'bg-amber-50 text-amber-700 ring-amber-600/20', dot: 'bg-amber-500' },
-  on_leave: { label: 'On Leave', cls: 'bg-blue-50 text-blue-700 ring-blue-600/20', dot: 'bg-blue-500' },
+  on_leave: { label: 'Long Leave', cls: 'bg-blue-50 text-blue-700 ring-blue-600/20', dot: 'bg-blue-500' },
   terminated: { label: 'Terminated', cls: 'bg-red-50 text-red-700 ring-red-600/20', dot: 'bg-red-500' },
 };
 

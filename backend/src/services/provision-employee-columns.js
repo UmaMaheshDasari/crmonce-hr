@@ -38,6 +38,10 @@ const COLUMNS = [
                                                        // Declared here only to preserve the existing Dataverse column.
   str('hr_ConfirmationDate', 'Confirmation Date', 20),
   str('hr_RelievingDate', 'Relieving Date', 20),
+  // Employee Lifecycle (append-only JSON blobs — history of status transitions + the
+  // employee's Long-Leave requests). Memo so the arrays can grow; read as optional.
+  memo('hr_LifecycleJson', 'Lifecycle History', 1048576),
+  memo('hr_LongLeaveJson', 'Long Leave Requests', 1048576),
   str('hr_EmploymentType', 'Employment Type', 30),    // Full-time | Part-time | Contract | Intern
   str('hr_WorkLocation', 'Work Location', 120),
   str('hr_PassportDueDate', 'Passport Submission Due Date', 20),   // 'YYYY-MM-DD' — admin-set; drives the Passport Pending/Overdue status

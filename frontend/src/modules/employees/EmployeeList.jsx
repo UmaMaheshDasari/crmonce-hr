@@ -207,7 +207,7 @@ export default function EmployeeList() {
             <option value="">All Status</option>
             <option value="active">Active</option>
             <option value="inactive">Inactive</option>
-            <option value="on_leave">On Leave</option>
+            <option value="on_leave">Long Leave</option>
           </select>
         </div>
       </div>

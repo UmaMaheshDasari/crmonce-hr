@@ -51,7 +51,7 @@ async function resolveByEtimeCode(code) {
   try {
     const { data } = await d365.getListOptional(EMP, {
       filter: `hr_etimecode eq '${esc(code)}'`,
-      select: 'hr_hremployeeid,hr_hremployee1,hr_etimecode',
+      select: 'hr_hremployeeid,hr_hremployee1,hr_etimecode,hr_status',
       optionalSelect: 'hr_shiftname,hr_shiftstarttime,hr_shiftendtime',
     });
     return (data && data[0]) || null;
@@ -80,8 +80,9 @@ function payloadFromSession(c) {
  * @returns {Promise<{received,created,updated,duplicates,unmapped,failed,lastPunch,errors}>}
  */
 async function ingestPunches(punches, { deviceId } = {}) {
-  const stats = { received: Array.isArray(punches) ? punches.length : 0, created: 0, updated: 0, duplicates: 0, unmapped: 0, failed: 0, lastPunch: null, errors: [] };
+  const stats = { received: Array.isArray(punches) ? punches.length : 0, created: 0, updated: 0, duplicates: 0, unmapped: 0, skippedInactive: 0, failed: 0, lastPunch: null, errors: [] };
   if (!Array.isArray(punches)) { stats.received = 0; return stats; }
+  const ACTIVE_STATUS = toValue('hr_employee_status', 'active');
 
   const empCache = new Map();   // etimeCode → employee|null (per-batch cache)
   const shiftCache = new Map(); // etimeCode → date-aware shift resolver (per-batch cache)
@@ -93,6 +94,11 @@ async function ingestPunches(punches, { deviceId } = {}) {
       if (!empCache.has(code)) empCache.set(code, await resolveByEtimeCode(code));
       const emp = empCache.get(code);
       if (!emp) { stats.unmapped++; continue; }   // unknown device user — not an error, just unmapped
+      // A deactivated (Inactive) or Long-Leave (on_leave) employee must not get new
+      // attendance from device punches. Status present + not active → skip (not an error).
+      // Fail-open when status is absent so existing behaviour is unchanged for records
+      // whose status column isn't populated.
+      if (emp.hr_status !== undefined && emp.hr_status !== null && emp.hr_status !== ACTIVE_STATUS) { stats.skippedInactive++; continue; }
 
       // Resolve the shift EFFECTIVE on the PUNCH date (history-aware) — a backfilled /
       // late-synced punch for a prior date must never use the employee's current shift.

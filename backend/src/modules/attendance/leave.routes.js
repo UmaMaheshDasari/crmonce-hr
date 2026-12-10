@@ -27,6 +27,7 @@ const { ensureReasonLength } = require('../../services/provision-leave-columns')
 const sickRun = require('../../services/sick-run.service');
 const { validateSickLeaveDocumentRequirement } = require('../../services/sick-leave-week.util');
 const compOffSvc = require('../../services/comp-off.service');
+const { assertEmployeeActive } = require('../../services/employee-active.guard');
 let activity; try { activity = require('../../services/activity.service'); } catch (_) { activity = null; }
 const audit = (payload) => { try { activity?.record?.(payload); } catch (_) {} };
 
@@ -437,6 +438,9 @@ router.get('/working-days', requireAnyPermission('attendance.view'), (req, res) 
 // POST /api/attendance/leave — Employee applies for leave
 router.post('/', async (req, res, next) => {
   try {
+    // A deactivated (Inactive) or Long-Leave employee cannot apply for leave.
+    try { await assertEmployeeActive(req.user.id, { action: 'apply for leave' }); }
+    catch (e) { if (e.status === 403) return res.status(403).json({ error: e.message }); throw e; }
     // approverId (required) + cc (optional) are business inputs, not D365 columns
     // that should be blindly written — pull them out and resolve them server-side.
     const { approverId, cc, medCertDocId, halfDay, ...rest } = req.body;

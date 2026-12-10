@@ -10,6 +10,7 @@ import { formatDuration } from '../../utils/formatDuration';
 import { fmtTime, fmtVal, fmtDate } from '../../utils/format';
 import StatusBadge from '../../components/StatusBadge';
 import Avatar from '../../components/Avatar';
+import EmployeeLifecyclePanel from './EmployeeLifecyclePanel';
 
 const STATUS_STYLES = {
   active: 'bg-emerald-50 text-emerald-700 ring-emerald-600/10',
@@ -124,6 +125,9 @@ export default function EmployeeDetail() {
           </div>
         </div>
       </div>
+
+      {/* Employee Lifecycle — actions, Long-Leave requests, append-only history */}
+      <EmployeeLifecyclePanel employeeId={id} employee={emp} />
 
       {/* Info Cards Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
