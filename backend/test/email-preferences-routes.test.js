@@ -123,11 +123,12 @@ test('employee shape: displayed employeeId = hr_employeeid (authoritative), not 
   assert.strictEqual(r.body.data.employee.id, 'GUID-xyz', 'GUID kept as internal id, never shown as the Employee ID');
 });
 
-test('employee shape: falls back hr_employeeid → hr_employeecode → hr_etimecode; empty when none', async () => {
-  d365.getByIdOptional = async () => ({ hr_hremployeeid: 'G1', hr_hremployee1: 'A', hr_employeecode: 'C7', hr_etimecode: '7' });
-  assert.strictEqual((await callRoute('GET', '/G1', HR)).body.data.employee.employeeId, 'C7', 'uses employeecode when hr_employeeid missing');
+test('employee shape: falls back hr_employeeid → hr_etimecode; retired Employee Code is ignored; empty when none', async () => {
+  // The retired hr_employeecode is NEVER consulted — even when it is the only code present.
+  d365.getByIdOptional = async () => ({ hr_hremployeeid: 'G1', hr_hremployee1: 'A', hr_employeecode: 'C7' });
+  assert.strictEqual((await callRoute('GET', '/G1', HR)).body.data.employee.employeeId, '', 'retired employeecode is not used as a fallback');
   d365.getByIdOptional = async () => ({ hr_hremployeeid: 'G2', hr_hremployee1: 'B', hr_etimecode: '42' });
-  assert.strictEqual((await callRoute('GET', '/G2', HR)).body.data.employee.employeeId, '42', 'uses etimecode when both missing');
+  assert.strictEqual((await callRoute('GET', '/G2', HR)).body.data.employee.employeeId, '42', 'uses etimecode when hr_employeeid missing');
   d365.getByIdOptional = async () => ({ hr_hremployeeid: 'G3', hr_hremployee1: 'C' });
   assert.strictEqual((await callRoute('GET', '/G3', HR)).body.data.employee.employeeId, '', 'empty fallback when truly unset (no fabricated ID)');
 });

@@ -127,7 +127,7 @@ async function payslipModel({ payroll, employee, company }) {
   company = company || await companySvc.getCompany();
   const emp = employee || {};
   const p = payroll || {};
-  const empNo = emp.hr_employeeid || emp.hr_employeecode || emp.hr_etimecode || '—';
+  const empNo = emp.hr_employeeid || emp.hr_etimecode || '—';
   const manager = emp['_hr_manager_value@OData.Community.Display.V1.FormattedValue'] || emp._reportingmanager || DEFAULT_MANAGER;
   const { email, website } = resolveContact(company);
   const f = computeFigures(p);
@@ -160,7 +160,7 @@ async function buildPayslipPdf({ payroll, employee, company }) {
   const emp = employee || {};
   const p = payroll || {};
   const my = monthYear(p);
-  const empNo = emp.hr_employeeid || emp.hr_employeecode || emp.hr_etimecode || '—';
+  const empNo = emp.hr_employeeid || emp.hr_etimecode || '—';
   const manager = emp['_hr_manager_value@OData.Community.Display.V1.FormattedValue'] || emp._reportingmanager || DEFAULT_MANAGER;
   const payrollNo = `PS/${p.hr_year || ''}-${pad2(p.hr_month || 0)}/${empNo}`;
 

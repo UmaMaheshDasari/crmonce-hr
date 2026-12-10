@@ -35,7 +35,7 @@ test('validateRows flags missing required fields', () => {
 });
 
 test('validateRows validates number, date and enum', () => {
-  const v = ie.validateRows('payroll', [{ __row: 2, employeeCode: 'EMP1', month: 'abc', year: 2026, status: 'weird' }]);
+  const v = ie.validateRows('payroll', [{ __row: 2, employeeId: 'EMP1', month: 'abc', year: 2026, status: 'weird' }]);
   const errs = v.rows[0].errors.join(' | ');
   assert.match(errs, /Month must be a number/);
   assert.match(errs, /Status must be one of/);
@@ -72,7 +72,7 @@ test('applyExistingKeys: update policy marks existing rows as update', () => {
 });
 
 test('salary structure: bool + number coercion and dedupe key', () => {
-  const v = ie.validateRows('salarystructure', [{ __row: 2, employeeCode: 'EMP1', effectiveFrom: '2026-04-01', basic: '40000', pfApplicable: 'Yes' }]);
+  const v = ie.validateRows('salarystructure', [{ __row: 2, employeeId: 'EMP1', effectiveFrom: '2026-04-01', basic: '40000', pfApplicable: 'Yes' }]);
   assert.strictEqual(v.rows[0].data.basic, 40000);
   assert.strictEqual(v.rows[0].data.pfApplicable, true);
   assert.strictEqual(v.rows[0].key, 'emp1|2026-04-01');
@@ -80,8 +80,8 @@ test('salary structure: bool + number coercion and dedupe key', () => {
 });
 
 test('leave balance: category enum enforced', () => {
-  const ok = ie.validateRows('leavebalance', [{ __row: 2, employeeCode: 'E1', category: 'casual', days: 2 }]);
+  const ok = ie.validateRows('leavebalance', [{ __row: 2, employeeId: 'E1', category: 'casual', days: 2 }]);
   assert.strictEqual(ok.rows[0].status, 'valid');
-  const bad = ie.validateRows('leavebalance', [{ __row: 2, employeeCode: 'E1', category: 'annual', days: 2 }]);
+  const bad = ie.validateRows('leavebalance', [{ __row: 2, employeeId: 'E1', category: 'annual', days: 2 }]);
   assert.strictEqual(bad.rows[0].status, 'error');
 });

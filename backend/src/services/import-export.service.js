@@ -26,7 +26,7 @@ const toBool = (v) => /^(y|yes|true|1)$/i.test(S(v));
 
 // ── Type registry ──────────────────────────────────────────────────
 // Each column: { key, header, required, kind, enum }. Optional per-type:
-//   employeeKey  — a column whose value is an employee code to resolve to a GUID
+//   employeeKey  — a column whose value is an Employee ID to resolve to a GUID
 //   dedupe(row)  — the natural key (for within-file + DB duplicate detection)
 //   dupePolicy   — 'skip' | 'update' | 'allow'
 const TYPES = {
@@ -46,9 +46,9 @@ const TYPES = {
     dupePolicy: 'update',
   },
   salarystructure: {
-    label: 'Salary Structure', employeeKey: 'employeeCode',
+    label: 'Salary Structure', employeeKey: 'employeeId',
     columns: [
-      { key: 'employeeCode', header: 'Employee ID', required: true },
+      { key: 'employeeId', header: 'Employee ID', required: true },
       { key: 'effectiveFrom', header: 'Effective From', required: true, kind: 'date' },
       { key: 'basic', header: 'Basic', required: true, kind: 'number' },
       { key: 'hra', header: 'HRA', kind: 'number' }, { key: 'special', header: 'Special', kind: 'number' },
@@ -59,46 +59,46 @@ const TYPES = {
       { key: 'incomeTax', header: 'Income Tax', kind: 'number' },
       { key: 'otherDeductions', header: 'Other Deductions', kind: 'number' },
     ],
-    dedupe: (r) => `${S(r.employeeCode).toLowerCase()}|${toDateStr(r.effectiveFrom)}`,
+    dedupe: (r) => `${S(r.employeeId).toLowerCase()}|${toDateStr(r.effectiveFrom)}`,
     dupePolicy: 'skip',
   },
   attendance: {
-    label: 'Attendance', employeeKey: 'employeeCode',
+    label: 'Attendance', employeeKey: 'employeeId',
     columns: [
-      { key: 'employeeCode', header: 'Employee ID', required: true },
+      { key: 'employeeId', header: 'Employee ID', required: true },
       { key: 'date', header: 'Date', required: true, kind: 'date' },
       { key: 'inTime', header: 'In Time' }, { key: 'outTime', header: 'Out Time' },
       { key: 'status', header: 'Status', enum: ['present', 'absent', 'half_day', 'holiday', 'incomplete'] },
     ],
-    dedupe: (r) => `${S(r.employeeCode).toLowerCase()}|${toDateStr(r.date)}`,
+    dedupe: (r) => `${S(r.employeeId).toLowerCase()}|${toDateStr(r.date)}`,
     dupePolicy: 'skip',
   },
   leavebalance: {
-    label: 'Leave Balance', employeeKey: 'employeeCode',
+    label: 'Leave Balance', employeeKey: 'employeeId',
     columns: [
-      { key: 'employeeCode', header: 'Employee ID', required: true },
+      { key: 'employeeId', header: 'Employee ID', required: true },
       { key: 'category', header: 'Category', required: true, enum: ['casual', 'sick', 'compoff'] },
       { key: 'days', header: 'Days', required: true, kind: 'number' },
       { key: 'reason', header: 'Reason' },
     ],
-    dedupe: (r) => `${S(r.employeeCode).toLowerCase()}|${S(r.category)}|${S(r.days)}`,
+    dedupe: (r) => `${S(r.employeeId).toLowerCase()}|${S(r.category)}|${S(r.days)}`,
     dupePolicy: 'allow',
   },
   compoff: {
-    label: 'Comp Off', employeeKey: 'employeeCode',
+    label: 'Comp Off', employeeKey: 'employeeId',
     columns: [
-      { key: 'employeeCode', header: 'Employee ID', required: true },
+      { key: 'employeeId', header: 'Employee ID', required: true },
       { key: 'days', header: 'Days', required: true, kind: 'number' },
       { key: 'date', header: 'Date', kind: 'date' },
       { key: 'reason', header: 'Reason' },
     ],
-    dedupe: (r) => `${S(r.employeeCode).toLowerCase()}|${toDateStr(r.date)}|${S(r.days)}`,
+    dedupe: (r) => `${S(r.employeeId).toLowerCase()}|${toDateStr(r.date)}|${S(r.days)}`,
     dupePolicy: 'allow',
   },
   leaveopening: {
-    label: 'Leave Opening Balance', employeeKey: 'employeeCode',
+    label: 'Leave Opening Balance', employeeKey: 'employeeId',
     columns: [
-      { key: 'employeeCode', header: 'Employee ID', required: true },
+      { key: 'employeeId', header: 'Employee ID', required: true },
       { key: 'year', header: 'Leave Year', required: true, kind: 'number' },
       { key: 'casualUsed', header: 'Casual Used', kind: 'number' },
       { key: 'sickUsed', header: 'Sick Used', kind: 'number' },
@@ -108,7 +108,7 @@ const TYPES = {
       { key: 'remarks', header: 'Remarks' },
     ],
     // One opening balance per employee per year — reject duplicates.
-    dedupe: (r) => `${S(r.employeeCode).toLowerCase()}|${S(r.year)}`,
+    dedupe: (r) => `${S(r.employeeId).toLowerCase()}|${S(r.year)}`,
     dupePolicy: 'skip',
   },
   holidays: {
@@ -122,16 +122,16 @@ const TYPES = {
     dupePolicy: 'skip',
   },
   payroll: {
-    label: 'Payroll', employeeKey: 'employeeCode',
+    label: 'Payroll', employeeKey: 'employeeId',
     columns: [
-      { key: 'employeeCode', header: 'Employee ID', required: true },
+      { key: 'employeeId', header: 'Employee ID', required: true },
       { key: 'month', header: 'Month', required: true, kind: 'number' },
       { key: 'year', header: 'Year', required: true, kind: 'number' },
       { key: 'basic', header: 'Basic', kind: 'number' }, { key: 'gross', header: 'Gross', kind: 'number' },
       { key: 'deductions', header: 'Deductions', kind: 'number' }, { key: 'net', header: 'Net Pay', kind: 'number' },
       { key: 'status', header: 'Status', enum: ['draft', 'processed', 'paid'] },
     ],
-    dedupe: (r) => `${S(r.employeeCode).toLowerCase()}|${S(r.month)}|${S(r.year)}`,
+    dedupe: (r) => `${S(r.employeeId).toLowerCase()}|${S(r.month)}|${S(r.year)}`,
     dupePolicy: 'skip',
   },
 };

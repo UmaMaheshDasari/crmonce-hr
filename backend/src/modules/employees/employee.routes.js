@@ -27,11 +27,13 @@ const ADDRESS_FIELDS = 'hr_permaddress,hr_city,hr_state,hr_country,hr_pincode';
 const EMERGENCY_FIELDS = 'hr_emergencyphone,hr_emergencyrelation';
 const VERIFY_FIELDS = 'hr_verifystatus,hr_verifiedby,hr_verifieddate,hr_verifynote';
 const BANK_FIELDS = 'hr_bankname,hr_accountholder,hr_accountnumber,hr_ifsc,hr_branch,hr_chequeurl';
-// Employee-master fields (HR-managed): Employee ID + code + employment metadata.
-const MASTER_FIELDS = 'hr_employeeid,hr_employeecode,hr_confirmationdate,hr_relievingdate,hr_employmenttype,hr_worklocation,hr_webcheckinenabled,hr_passportduedate';
-// The business Employee ID (EMP1039) with graceful fallbacks. hr_etimecode is the
-// device Empcode (40) — used only as a last resort so nothing renders blank.
-const employeeIdOf = (e) => e.hr_employeeid || e.hr_employeecode || e.hr_etimecode || '';
+// Employee-master fields (HR-managed): Employee ID + employment metadata.
+const MASTER_FIELDS = 'hr_employeeid,hr_confirmationdate,hr_relievingdate,hr_employmenttype,hr_worklocation,hr_webcheckinenabled,hr_passportduedate';
+// The canonical business Employee ID (EMP1039). hr_employeeid is the single source of
+// truth — never the GUID and never the retired Employee Code (hr_employeecode). The
+// eTime device code (hr_etimecode) is kept only as a last-resort fallback so an ID is
+// never blank; it is also shown separately as the "eTime Code".
+const employeeIdOf = (e) => e.hr_employeeid || e.hr_etimecode || '';
 
 // ── Profile photo ─────────────────────────────────────────────────────────────
 // THREE values:
@@ -173,7 +175,7 @@ router.get('/', requireAnyPermission('employees.view'), async (req, res, next) =
     // empty the whole list). Defaults are then applied below.
     const result = await d365.getListResilient(ENTITY, {
       select: 'hr_hremployeeid,hr_hremployee1,hr_email,hr_phone,hr_department,hr_designation,hr_status,hr_joiningdate,hr_role,_hr_manager_value',
-      optionalSelect: 'hr_shiftname,hr_shiftstarttime,hr_shiftendtime,hr_employeeid,hr_employeecode,hr_etimecode,hr_photourl,hr_personalphotourl,hr_photoremoved,hr_webcheckinenabled,modifiedon',
+      optionalSelect: 'hr_shiftname,hr_shiftstarttime,hr_shiftendtime,hr_employeeid,hr_etimecode,hr_photourl,hr_personalphotourl,hr_photoremoved,hr_webcheckinenabled,modifiedon',
       filter: filters.join(' and ') || undefined,
       orderby: 'hr_hremployee1 asc',
       top: pageNum * lim,
@@ -231,7 +233,7 @@ router.get('/:id', requireAnyPermission('employees.view'), async (req, res, next
     out._completion = profile.computeCompletion(out, { documents, requiredDocs });
     out._verifystatus = out.hr_verifystatus || 'verified';     // default (no pending changes)
     out._employeeid = employeeIdOf(out);        // EMP1039 (business ID) — never the GUID
-    out._empcode = out.hr_etimecode || '';      // device Empcode (40) — HR/internal only
+    out._empcode = out.hr_etimecode || '';      // eTime device code (40) — shown as "eTime Code"
     out._photo = resolvePhoto(out);             // resolved profile photo (personal → default → '')
     out._reportingmanager = out[MGR_FMT] || DEFAULT_MANAGER_NAME;   // never blank
     res.json(out);
@@ -268,21 +270,19 @@ function validatePassportDueDate(raw) {
 }
 
 // The independent Employee ID is an EMP#### code (e.g. EMP1020) — NEVER the
-// Dataverse GUID. Existing employees already carry these in the eTime code, so we
-// derive the next number from the MAX of both hr_employeecode and hr_etimecode,
-// continuing the sequence (e.g. EMP1043 → EMP1044) instead of colliding at EMP0001.
+// Dataverse GUID. The next number is derived from the MAX existing hr_employeeid
+// (the canonical column), so a new ID never collides with an issued one. The retired
+// hr_employeecode is NOT read — Employee IDs now live in hr_employeeid.
 const EMP_CODE_RE = /EMP0*(\d+)/i;
 async function maxEmployeeCodeNumber() {
   let max = 0;
   try {
-    const { data } = await d365.getListOptional(ENTITY, { select: 'hr_hremployeeid', optionalSelect: 'hr_employeeid,hr_employeecode', top: 5000 });
+    const { data } = await d365.getListOptional(ENTITY, { select: 'hr_hremployeeid', optionalSelect: 'hr_employeeid', top: 5000 });
     for (const e of data || []) {
-      for (const v of [e.hr_employeeid, e.hr_employeecode]) {
-        const m = EMP_CODE_RE.exec(v || '');
-        if (m) max = Math.max(max, parseInt(m[1], 10));
-      }
+      const m = EMP_CODE_RE.exec(e.hr_employeeid || '');
+      if (m) max = Math.max(max, parseInt(m[1], 10));
     }
-  } catch { /* columns may not exist yet → start at 1 */ }
+  } catch { /* column may not exist yet → start at 1 */ }
   return max;
 }
 // EMP1001+ — used only when eTime hasn't already provided an Employee ID.
@@ -714,9 +714,9 @@ router.get('/verifications/pending', requireAnyPermission('employees.edit'), asy
 // employees who have none. Never overwrites existing values.
 router.post('/meta/backfill-codes', requireAnyPermission('employees.edit'), async (req, res, next) => {
   try {
-    const { data } = await d365.getListOptional(ENTITY, { select: 'hr_hremployeeid,_hr_manager_value,createdon', optionalSelect: 'hr_employeeid,hr_employeecode', top: 5000, orderby: 'createdon asc' });
+    const { data } = await d365.getListOptional(ENTITY, { select: 'hr_hremployeeid,_hr_manager_value,createdon', optionalSelect: 'hr_employeeid', top: 5000, orderby: 'createdon asc' });
     let max = 0;
-    for (const e of data || []) { for (const v of [e.hr_employeeid, e.hr_employeecode]) { const m = EMP_CODE_RE.exec(v || ''); if (m) max = Math.max(max, parseInt(m[1], 10)); } }
+    for (const e of data || []) { const m = EMP_CODE_RE.exec(e.hr_employeeid || ''); if (m) max = Math.max(max, parseInt(m[1], 10)); }
     const defMgr = await defaultManagerId();
     let assigned = 0, managers = 0;
     for (const e of data || []) {
@@ -792,3 +792,5 @@ module.exports = router;
 // Exposed for access-control / resolver unit tests.
 module.exports.resolvePhoto = resolvePhoto;
 module.exports.validPhotoUrl = validPhotoUrl;
+module.exports.maxEmployeeCodeNumber = maxEmployeeCodeNumber;
+module.exports.nextEmployeeId = nextEmployeeId;

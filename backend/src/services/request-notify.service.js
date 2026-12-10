@@ -102,14 +102,14 @@ function approvalUrls(type, id) {
 }
 
 // The HUMAN Employee ID shown in emails (e.g. EMP1039) — NEVER the Dataverse record
-// GUID (hr_hremployeeid). Uses the same source-of-truth + fallbacks the app uses
-// everywhere: hr_employeeid → hr_employeecode → hr_etimecode.
-const employeeIdOf = (e) => String(e?.hr_employeeid || e?.hr_employeecode || e?.hr_etimecode || '');
+// GUID (hr_hremployeeid). Uses the same source-of-truth the app uses everywhere:
+// hr_employeeid → hr_etimecode (the retired Employee Code is no longer consulted).
+const employeeIdOf = (e) => String(e?.hr_employeeid || e?.hr_etimecode || '');
 
 /** Employee-card fields for request emails: department + the human Employee ID. */
 async function employeeCardInfo(employeeGuid) {
   try {
-    const e = await d365.getByIdOptional(EMP, employeeGuid, { select: 'hr_department', optionalSelect: 'hr_employeeid,hr_employeecode,hr_etimecode' });
+    const e = await d365.getByIdOptional(EMP, employeeGuid, { select: 'hr_department', optionalSelect: 'hr_employeeid,hr_etimecode' });
     return { department: e?.hr_department || '—', employeeId: employeeIdOf(e) };
   } catch (_) { return { department: '—', employeeId: '' }; }
 }

@@ -19,16 +19,20 @@ const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 *
 const HR = ['super_admin', 'hr_manager'];
 const today = () => new Date().toISOString().slice(0, 10);
 
-// ── Employee code → GUID index (built once per request) ──
+// ── Employee identifier → GUID index (built once per request) ──
+// Resolves an uploaded identifier to the employee GUID using the canonical Employee ID
+// (hr_employeeid) and the eTime device code (hr_etimecode). The retired hr_employeecode
+// is NOT read: import files keyed only by the old Employee Code no longer resolve — an
+// intentional compatibility removal (re-key such files to the Employee ID).
 async function employeeIndex() {
   const { data } = await d365.getListOptional(E.employee, {
-    select: 'hr_hremployeeid,hr_hremployee1', optionalSelect: 'hr_employeeid,hr_etimecode,hr_employeecode', top: 5000,
+    select: 'hr_hremployeeid,hr_hremployee1', optionalSelect: 'hr_employeeid,hr_etimecode', top: 5000,
   });
   const byCode = new Map(), codeByGuid = new Map();
   for (const e of data || []) {
-    const codes = [e.hr_employeeid, e.hr_etimecode, e.hr_employeecode].filter(Boolean).map(c => String(c).toLowerCase());
+    const codes = [e.hr_employeeid, e.hr_etimecode].filter(Boolean).map(c => String(c).toLowerCase());
     for (const c of codes) if (!byCode.has(c)) byCode.set(c, { guid: e.hr_hremployeeid, name: e.hr_hremployee1 });
-    const primary = String(e.hr_employeeid || e.hr_etimecode || e.hr_employeecode || '').toLowerCase();
+    const primary = String(e.hr_employeeid || e.hr_etimecode || '').toLowerCase();   // display/export ID
     if (primary) codeByGuid.set(e.hr_hremployeeid, primary);
   }
   return { byCode, codeByGuid };
@@ -57,8 +61,8 @@ async function existingKeys(type, empIndex) {
       const { data } = await d365.getList(E.holiday, { select: 'hr_date', top: 2000 });
       for (const h of data || []) keys.add(String(h.hr_date || '').slice(0, 10));
     } else if (type === 'employees') {
-      const { data } = await d365.getListOptional(E.employee, { select: 'hr_hremployeeid', optionalSelect: 'hr_employeeid,hr_etimecode,hr_employeecode', top: 5000 });
-      for (const e of data || []) for (const c of [e.hr_employeeid, e.hr_etimecode, e.hr_employeecode].filter(Boolean)) keys.add(String(c).toLowerCase());
+      const { data } = await d365.getListOptional(E.employee, { select: 'hr_hremployeeid', optionalSelect: 'hr_employeeid,hr_etimecode', top: 5000 });
+      for (const e of data || []) for (const c of [e.hr_employeeid, e.hr_etimecode].filter(Boolean)) keys.add(String(c).toLowerCase());
     } else if (type === 'salarystructure') {
       const { data } = await d365.getListOptional(E.salaryStructure, { select: 'hr_employeeid,hr_effectivefrom', top: 5000 });
       for (const s of data || []) { const code = empIndex.codeByGuid.get(s.hr_employeeid); if (code) keys.add(`${code}|${String(s.hr_effectivefrom).slice(0, 10)}`); }
@@ -217,3 +221,6 @@ router.get('/export/:type', requireAnyPermission('reports.export'), async (req, 
 });
 
 module.exports = router;
+// Exposed for employee-resolution unit tests.
+module.exports.employeeIndex = employeeIndex;
+module.exports.resolveEmployees = resolveEmployees;

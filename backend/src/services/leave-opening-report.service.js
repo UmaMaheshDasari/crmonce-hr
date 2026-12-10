@@ -37,8 +37,9 @@ const ATT = E.attendance;
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const isTrue = (v) => v === true || v === 1 || String(v).toLowerCase() === 'true' || String(v) === '1';
-// Business Employee ID (EMP1039 / device code) — never the GUID. Mirrors payroll-reports.
-const empCodeOf = (e) => e?.hr_employeeid || e?.hr_employeecode || e?.hr_etimecode || '';
+// Business Employee ID (EMP1039) — never the GUID, never the retired Employee Code.
+// Falls back to the eTime device code only so nothing renders blank. Mirrors payroll-reports.
+const empIdOf = (e) => e?.hr_employeeid || e?.hr_etimecode || '';
 
 /** In-year working/day count for a leave, clamped to [year-01-01, year-12-31]. Pure.
  *  Reuses resolveDays (stored hr_days, else inclusive span). A leave fully inside
@@ -110,7 +111,7 @@ function computeUsageRow({ employee = {}, opening = {}, approvedLeaves = [], pen
   return {
     employeeId: employee.hr_hremployeeid || '',
     employeeName: employee.hr_hremployee1 || '',
-    employeeCode: empCodeOf(employee),
+    employeeCode: empIdOf(employee),   // business Employee ID (EMP1039) shown in the "Employee ID" column
     // Allocation ("opening" balance for the year). Earned is uncapped → null.
     openingCasual: bal.casual.entitled,
     openingSick: bal.sick.entitled,
@@ -142,7 +143,7 @@ async function getPolicy() {
 async function fetchEmployees() {
   const res = await d365.getListOptional(EMP, {
     select: 'hr_hremployeeid,hr_hremployee1,hr_status',
-    optionalSelect: 'hr_employeeid,hr_employeecode,hr_etimecode',
+    optionalSelect: 'hr_employeeid,hr_etimecode',
     filter: `hr_status eq ${toValue('hr_employee_status', 'active')}`,
     orderby: 'hr_hremployee1 asc', top: 5000,
   });

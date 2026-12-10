@@ -85,16 +85,16 @@ function buildMonthlySheets(wb, rows, columns, shapeRow, emptyName) {
   }
 }
 
-// Employee ID (EMP1039) = the eTime business ID — never the GUID.
-const empId = (e) => e?.hr_employeeid || e?.hr_employeecode || e?.hr_etimecode || '';
-const empCode = (e) => e?.hr_etimecode || '';   // device Empcode (40)
+// Employee ID (EMP1039) = the business ID — never the GUID, never the retired Employee Code.
+const empId = (e) => e?.hr_employeeid || e?.hr_etimecode || '';
+const empCode = (e) => e?.hr_etimecode || '';   // eTime device code (40) — shown as "eTime Code"
 
 async function fetchEmployees() {
   const res = await d365.getListOptional(E.employee, {
     // Salary is NEVER read from the Employee record — the Salary Structure is the
     // single source of truth (see activeStructureMap + the salary-register builder).
     select: 'hr_hremployeeid,hr_hremployee1,hr_email,hr_phone,hr_department,hr_designation,hr_status,hr_joiningdate,hr_etimecode',
-    optionalSelect: 'hr_employeeid,hr_employeecode,hr_pan,hr_aadhaar,hr_uan,hr_pfnumber,hr_bloodgroup,hr_emergencycontact,hr_emergencyphone,hr_bankname,hr_accountholder,hr_accountnumber,hr_ifsc,hr_branch',
+    optionalSelect: 'hr_employeeid,hr_pan,hr_aadhaar,hr_uan,hr_pfnumber,hr_bloodgroup,hr_emergencycontact,hr_emergencyphone,hr_bankname,hr_accountholder,hr_accountnumber,hr_ifsc,hr_branch',
     top: 5000, orderby: 'hr_hremployee1 asc',
   });
   return res.data || [];
@@ -231,7 +231,7 @@ async function buildReport(type, { year, month } = {}) {
     const emps = await fetchEmployees();
     const ws = await titledSheet(wb, 'Employee Master', company);
     ws.columns = [
-      { header: 'Employee ID', key: 'eid', width: 12 }, { header: 'Employee Code', key: 'code', width: 12 }, { header: 'Employee', key: 'name', width: 24 }, { header: 'Email', key: 'email', width: 24 },
+      { header: 'Employee ID', key: 'eid', width: 12 }, { header: 'eTime Code', key: 'code', width: 12 }, { header: 'Employee', key: 'name', width: 24 }, { header: 'Email', key: 'email', width: 24 },
       { header: 'Phone', key: 'phone', width: 14 }, { header: 'Department', key: 'dept', width: 16 },
       { header: 'Designation', key: 'desig', width: 18 }, { header: 'Joining Date', key: 'doj', width: 14 },
       { header: 'PAN', key: 'pan', width: 12 }, { header: 'Aadhaar', key: 'aadhaar', width: 14 },

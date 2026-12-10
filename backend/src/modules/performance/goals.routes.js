@@ -25,7 +25,7 @@ async function enrichEmployees(goals) {
   try {
     const { data } = await d365.getListOptional(EMP, {
       select: 'hr_hremployeeid,hr_hremployee1,hr_department,hr_designation',
-      optionalSelect: 'hr_employeeid,hr_employeecode,hr_etimecode,hr_photourl,hr_personalphotourl,hr_photoremoved', top: 5000,
+      optionalSelect: 'hr_employeeid,hr_etimecode,hr_photourl,hr_personalphotourl,hr_photoremoved', top: 5000,
     });
     map = new Map((data || []).map(e => [e.hr_hremployeeid, e]));
   } catch { /* enrichment is best-effort */ }
@@ -33,7 +33,7 @@ async function enrichEmployees(goals) {
     const e = map.get(g.hr_employeeid);
     g._employee = {
       name: e?.hr_hremployee1 || g.hr_employeename || '',
-      employeeId: e?.hr_employeeid || e?.hr_etimecode || e?.hr_employeecode || '',
+      employeeId: e?.hr_employeeid || e?.hr_etimecode || '',
       department: e?.hr_department || '',
       designation: e?.hr_designation || '',
       photo: resolvePhoto(e),

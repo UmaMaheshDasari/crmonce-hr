@@ -501,7 +501,7 @@ async function finalizeMonth({ month, year, employeeIds } = {}) {
       if (gate.blocked) { skippedDisabled++; continue; }
       const employee = empId ? await d365.getByIdOptional(E.employee, empId, {
         select: 'hr_hremployeeid,hr_hremployee1,hr_email,hr_department,hr_designation,_hr_manager_value',
-        optionalSelect: 'hr_pan,hr_aadhaar,hr_accountnumber,hr_ifsc,hr_bankname,hr_etimecode,hr_joiningdate,hr_uan,hr_pfnumber,hr_employeecode,hr_employeeid',
+        optionalSelect: 'hr_pan,hr_aadhaar,hr_accountnumber,hr_ifsc,hr_bankname,hr_etimecode,hr_joiningdate,hr_uan,hr_pfnumber,hr_employeeid',
       }) : {};
       const mail = await emailPayslip({ payroll, employee });   // builds the PDF + sends
       await updateOpt(payroll.hr_hrpayrollid, {
@@ -548,7 +548,7 @@ payrollRouter.patch('/:id/approve', requireAnyPermission('payroll.process'), asy
 
     const employee = empId ? await d365.getByIdOptional(E.employee, empId, {
       select: 'hr_hremployeeid,hr_hremployee1,hr_email,hr_department,hr_designation,_hr_manager_value',
-      optionalSelect: 'hr_pan,hr_aadhaar,hr_accountnumber,hr_ifsc,hr_bankname,hr_etimecode,hr_joiningdate,hr_uan,hr_pfnumber,hr_employeecode,hr_employeeid',
+      optionalSelect: 'hr_pan,hr_aadhaar,hr_accountnumber,hr_ifsc,hr_bankname,hr_etimecode,hr_joiningdate,hr_uan,hr_pfnumber,hr_employeeid',
     }) : {};
 
     // Email the payslip (best-effort — never blocks approval).
@@ -792,7 +792,7 @@ payrollRouter.get('/:id/payslip', requireAnyPermission('payroll.view', 'payslip.
     const empId = payroll._hr_hremployee_value;
     const employee = empId ? await d365.getByIdOptional(E.employee, empId, {
       select: 'hr_hremployeeid,hr_hremployee1,hr_email,hr_department,hr_designation,_hr_manager_value',
-      optionalSelect: 'hr_pan,hr_aadhaar,hr_accountnumber,hr_ifsc,hr_bankname,hr_etimecode,hr_joiningdate,hr_uan,hr_pfnumber,hr_employeecode,hr_employeeid',
+      optionalSelect: 'hr_pan,hr_aadhaar,hr_accountnumber,hr_ifsc,hr_bankname,hr_etimecode,hr_joiningdate,hr_uan,hr_pfnumber,hr_employeeid',
     }) : {};
 
     const pdf = await buildPayslipPdf({ payroll, employee });
@@ -813,7 +813,7 @@ async function loadPayrollWithEmployee(id, user) {
   const empId = payroll._hr_hremployee_value;
   const employee = empId ? await d365.getByIdOptional(E.employee, empId, {
     select: 'hr_hremployeeid,hr_hremployee1,hr_email,hr_department,hr_designation,_hr_manager_value',
-    optionalSelect: 'hr_pan,hr_aadhaar,hr_accountnumber,hr_ifsc,hr_bankname,hr_etimecode,hr_joiningdate,hr_uan,hr_pfnumber,hr_employeecode,hr_employeeid',
+    optionalSelect: 'hr_pan,hr_aadhaar,hr_accountnumber,hr_ifsc,hr_bankname,hr_etimecode,hr_joiningdate,hr_uan,hr_pfnumber,hr_employeeid',
   }) : {};
   return { payroll, employee };
 }
