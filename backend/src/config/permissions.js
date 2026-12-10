@@ -21,7 +21,7 @@
 
 // ── Catalogue: module → actions (drives the Admin "Roles & Permissions" matrix UI) ──
 const CATALOGUE = {
-  employees:    ['view', 'create', 'edit', 'delete'],
+  employees:    ['view', 'create', 'edit', 'delete', 'deactivate', 'reactivate', 'longleave'],
   attendance:   ['view', 'edit', 'add_punch', 'edit_punch', 'delete_punch', 'delete', 'override', 'approve_request', 'reject_request', 'export'],
   leave:        ['view', 'apply', 'edit', 'delete', 'approve', 'reject', 'manage_balance', 'export'],
   compoff:      ['view', 'create', 'edit', 'delete', 'approve', 'reject', 'manage_balance', 'configure'],
@@ -56,6 +56,7 @@ const ROLE_PERMISSIONS = {
   // payroll/company settings writes are super_admin-only in the current system).
   hr_manager: [
     'employees.view', 'employees.create', 'employees.edit',
+    'employees.deactivate', 'employees.reactivate', 'employees.longleave',
     'attendance.*',
     'leave.*',
     'compoff.*',

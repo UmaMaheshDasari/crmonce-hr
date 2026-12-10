@@ -12,8 +12,11 @@ const { istDateStr } = require('../../services/time.util');
 const profile = require('../../services/profile.service');
 const { sendEmail } = require('../../services/notification.service');
 const T = require('../../services/email/templates');
+const lifecycle = require('../../services/employee-lifecycle.util');
+const { assertEmployeeActive } = require('../../services/employee-active.guard');
 
 const ENTITY = d365.constructor.entities.employee;
+const DOC_ENTITY = d365.constructor.entities.document;
 
 // ESS columns (provisioned by provision-employee-columns.js). Selected as OPTIONAL
 // so the module keeps working before the columns exist.
@@ -669,7 +672,237 @@ router.get('/:id/profile-audit', async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-// DELETE /api/employees/:id (soft delete)
+// ════════════════════════════════════════════════════════════════════════════════
+// Employee Lifecycle — Deactivation (Exit) · Long Leave · Reactivation · History
+// ════════════════════════════════════════════════════════════════════════════════
+// Status model reuses the EXISTING hr_employee_status option-set (no Dataverse change):
+//   active | inactive | on_leave   — "on_leave" is surfaced in the UI as "Long Leave".
+// History + Long-Leave requests are append-only JSON blobs on the employee record
+// (hr_lifecyclejson / hr_longleavejson), written ATOMICALLY with hr_status in a single
+// Dataverse update. The immutable security trail is also captured automatically in
+// hr_auditlogs (req._audit → audit middleware). Nothing here writes salary/leave rows:
+// an approved Long Leave only flips the employee to on_leave, which the existing
+// payroll-generation filter (hr_status eq active) already excludes — no new deductions.
+
+// Read the fields the lifecycle transitions need (status + name + the two blobs +
+// employment dates). Resilient: a not-yet-provisioned blob column is stripped, so the
+// transition still works (history degrades to the durable hr_auditlogs trail).
+async function readLifecycleState(id) {
+  const e = await d365.getByIdResilient(ENTITY, id, {
+    select: 'hr_hremployeeid,hr_hremployee1,hr_status',
+    optionalSelect: 'hr_relievingdate,hr_joiningdate,hr_lifecyclejson,hr_longleavejson',
+  });
+  return e;
+}
+const statusLabel = (e) => toLabel('hr_employee_status', e?.hr_status);
+const liveFeed = (payload) => { try { require('../../services/activity.service').record({ category: 'Employee', ...payload }); } catch { /* optional */ } };
+
+// PATCH /api/employees/:id/deactivate — HR-authorised Employee Exit.
+// Body: { relievingDate (required), exitReason (Resigned|Terminated|Contract Ended|Other), remarks? }
+router.patch('/:id/deactivate', requireAnyPermission('employees.deactivate'), async (req, res, next) => {
+  try {
+    if (req.params.id === req.user.id) return res.status(403).json({ error: 'You cannot deactivate yourself.' });
+    const relievingDate = dateOnly(req.body?.relievingDate);
+    if (!relievingDate) return res.status(400).json({ error: 'A valid Relieving Date is required.' });
+    const exitReason = String(req.body?.exitReason || '').trim();
+    if (!lifecycle.isValidExitReason(exitReason)) return res.status(400).json({ error: `Exit Reason must be one of: ${lifecycle.EXIT_REASONS.join(', ')}.` });
+    const remarks = String(req.body?.remarks || '').slice(0, 2000);
+
+    const emp = await readLifecycleState(req.params.id);
+    if (!emp || !emp.hr_hremployeeid) return res.status(404).json({ error: 'Employee not found.' });
+    const prev = statusLabel(emp);
+    const guard = lifecycle.validateDeactivate(prev);
+    if (!guard.ok) return res.status(409).json({ error: guard.reason });
+
+    const event = lifecycle.buildEvent({
+      action: lifecycle.ACTION.DEACTIVATE, prevStatus: prev, newStatus: lifecycle.STATUS.INACTIVE,
+      effectiveDate: relievingDate, reason: exitReason, remarks,
+      by: req.user.name || req.user.email || 'HR', byId: req.user.id,
+    });
+    // Single atomic write: status + relieving date + appended history.
+    await updateStrippingOptionalShift(ENTITY, req.params.id, {
+      hr_status: toValue('hr_employee_status', lifecycle.STATUS.INACTIVE),
+      hr_relievingdate: relievingDate,
+      hr_lifecyclejson: lifecycle.appendToBlob(emp.hr_lifecyclejson, event),
+    });
+
+    req._audit = { ...(req._audit || {}), action: 'employees.deactivate', details: JSON.stringify({ employee: emp.hr_hremployee1 || '', relievingDate, exitReason, remarks }) };
+    liveFeed({ type: 'employee_deactivated', title: 'Employee Deactivated', name: emp.hr_hremployee1, meta: { by: event.by, exitReason, relievingDate } });
+    res.json({ id: req.params.id, employee: emp.hr_hremployee1 || '', previousStatus: prev, status: lifecycle.STATUS.INACTIVE, relievingDate, exitReason, event });
+  } catch (err) { next(err); }
+});
+
+// PATCH /api/employees/:id/reactivate — HR-authorised rejoin from Inactive or Long Leave.
+// Body: { joiningDate (required = actual rejoining date), reason (required), remarks? }
+router.patch('/:id/reactivate', requireAnyPermission('employees.reactivate'), async (req, res, next) => {
+  try {
+    if (req.params.id === req.user.id) return res.status(403).json({ error: 'You cannot reactivate yourself.' });
+    const joiningDate = dateOnly(req.body?.joiningDate);
+    if (!joiningDate) return res.status(400).json({ error: 'A valid Rejoining Date is required.' });
+    const reason = String(req.body?.reason || '').trim();
+    if (!reason) return res.status(400).json({ error: 'A reactivation / rehire reason is required.' });
+    const remarks = String(req.body?.remarks || '').slice(0, 2000);
+
+    const emp = await readLifecycleState(req.params.id);
+    if (!emp || !emp.hr_hremployeeid) return res.status(404).json({ error: 'Employee not found.' });
+    const prev = statusLabel(emp);
+    const guard = lifecycle.validateReactivate(prev);
+    if (!guard.ok) return res.status(409).json({ error: guard.reason });
+
+    const event = lifecycle.buildEvent({
+      action: lifecycle.ACTION.REACTIVATE, prevStatus: prev, newStatus: lifecycle.STATUS.ACTIVE,
+      effectiveDate: joiningDate, reason, remarks,
+      by: req.user.name || req.user.email || 'HR', byId: req.user.id,
+    });
+    // Preserve the previous relieving date / Long-Leave dates (historical records are never
+    // overwritten). When returning from Long Leave, CLOSE the open request (its proof doc is
+    // retained). Status + history (+ closed request) go in one atomic write.
+    const writes = {
+      hr_status: toValue('hr_employee_status', lifecycle.STATUS.ACTIVE),
+      hr_lifecyclejson: lifecycle.appendToBlob(emp.hr_lifecyclejson, event),
+    };
+    let closedLongLeaveId = null;
+    if (prev === lifecycle.STATUS.LONG_LEAVE) {
+      const open = lifecycle.openLongLeave(emp.hr_longleavejson);
+      if (open) {
+        closedLongLeaveId = open.id;
+        writes.hr_longleavejson = lifecycle.replaceInBlob(emp.hr_longleavejson, open.id, {
+          status: lifecycle.LL_STATUS.CLOSED, returnedDate: joiningDate, closedBy: event.by, closedAt: event.at,
+        });
+      }
+    }
+    await updateStrippingOptionalShift(ENTITY, req.params.id, writes);
+
+    req._audit = { ...(req._audit || {}), action: 'employees.reactivate', details: JSON.stringify({ employee: emp.hr_hremployee1 || '', fromStatus: prev, joiningDate, reason, remarks, closedLongLeaveId }) };
+    liveFeed({ type: 'employee_reactivated', title: 'Employee Reactivated', name: emp.hr_hremployee1, meta: { by: event.by, fromStatus: prev, joiningDate } });
+    res.json({ id: req.params.id, employee: emp.hr_hremployee1 || '', previousStatus: prev, status: lifecycle.STATUS.ACTIVE, joiningDate, event, closedLongLeaveId });
+  } catch (err) { next(err); }
+});
+
+// POST /api/employees/:id/long-leave — HR submits a Long-Leave request on behalf of an
+// employee. Body: { leaveType (reason type), startDate, expectedReturnDate, docId (mandatory
+// supporting proof), remarks? }. The proof is uploaded via the existing /api/documents/upload
+// mechanism and MUST already belong to this employee. The request starts Pending; the
+// employee's status is NOT changed until it is approved.
+router.post('/:id/long-leave', requireAnyPermission('employees.longleave'), async (req, res, next) => {
+  try {
+    const leaveType = String(req.body?.leaveType || req.body?.reasonType || '').trim();
+    if (!leaveType) return res.status(400).json({ error: 'A Leave Type / Reason is required.' });
+    const startDate = dateOnly(req.body?.startDate);
+    const expectedReturnDate = dateOnly(req.body?.expectedReturnDate);
+    if (!startDate) return res.status(400).json({ error: 'A valid Long-Leave Start Date is required.' });
+    if (!expectedReturnDate) return res.status(400).json({ error: 'A valid Expected Return Date is required.' });
+    if (expectedReturnDate < startDate) return res.status(400).json({ error: 'Expected Return Date cannot be before the Start Date.' });
+    const docId = String(req.body?.docId || '').trim();
+    if (!docId) return res.status(400).json({ error: 'A supporting document (proof) is required for Long Leave.' });
+    const remarks = String(req.body?.remarks || '').slice(0, 2000);
+
+    const emp = await readLifecycleState(req.params.id);
+    if (!emp || !emp.hr_hremployeeid) return res.status(404).json({ error: 'Employee not found.' });
+    const prev = statusLabel(emp);
+    const guard = lifecycle.validateLongLeaveSubmit(prev, emp.hr_longleavejson);
+    if (!guard.ok) return res.status(409).json({ error: guard.reason });
+
+    // The proof document must exist AND be associated with THIS employee (never trust the client).
+    let proof;
+    try { proof = await d365.getByIdOptional(DOC_ENTITY, docId, { select: 'hr_hrdocumentid,_hr_hremployee_value', optionalSelect: 'hr_name,hr_fileurl' }); }
+    catch { proof = null; }
+    if (!proof || !proof.hr_hrdocumentid || proof._hr_hremployee_value !== req.params.id) {
+      return res.status(400).json({ error: 'The supporting document is invalid or does not belong to this employee. Upload the proof for this employee first, then submit.' });
+    }
+
+    const reqId = require('crypto').randomUUID();
+    const now = new Date().toISOString();
+    const request = {
+      id: reqId, status: lifecycle.LL_STATUS.PENDING,
+      leaveType, startDate, expectedReturnDate, remarks, docId,
+      docName: proof.hr_name || '', docUrl: proof.hr_fileurl || '',
+      requestedBy: req.user.name || req.user.email || 'HR', requestedById: req.user.id, requestedAt: now,
+    };
+    const event = lifecycle.buildEvent({
+      action: lifecycle.ACTION.LONG_LEAVE_REQUESTED, prevStatus: prev, newStatus: prev,
+      effectiveDate: startDate, reason: leaveType, remarks, docId,
+      by: request.requestedBy, byId: req.user.id, at: now,
+    });
+    // Request + history appended; employee status unchanged until approval.
+    await updateStrippingOptionalShift(ENTITY, req.params.id, {
+      hr_longleavejson: lifecycle.appendToBlob(emp.hr_longleavejson, request),
+      hr_lifecyclejson: lifecycle.appendToBlob(emp.hr_lifecyclejson, event),
+    });
+
+    req._audit = { ...(req._audit || {}), action: 'employees.longleave', details: JSON.stringify({ employee: emp.hr_hremployee1 || '', op: 'submit', reqId, leaveType, startDate, expectedReturnDate }) };
+    liveFeed({ type: 'long_leave_requested', title: 'Long Leave Requested', name: emp.hr_hremployee1, meta: { by: request.requestedBy, leaveType, startDate, expectedReturnDate } });
+    res.status(201).json({ id: req.params.id, employee: emp.hr_hremployee1 || '', request });
+  } catch (err) { next(err); }
+});
+
+// PATCH /api/employees/:id/long-leave/:reqId — HR approves or rejects a pending Long-Leave
+// request. Body: { action: 'approve'|'reject', remarks? }. Approval flips the employee to
+// on_leave (Long Leave); rejection leaves the status unchanged. Only a PENDING request can
+// be decided (duplicate/replay-safe).
+router.patch('/:id/long-leave/:reqId', requireAnyPermission('employees.longleave'), async (req, res, next) => {
+  try {
+    const action = String(req.body?.action || '').toLowerCase();
+    if (action !== 'approve' && action !== 'reject') return res.status(400).json({ error: "action must be 'approve' or 'reject'." });
+    const remarks = String(req.body?.remarks || '').slice(0, 2000);
+
+    const emp = await readLifecycleState(req.params.id);
+    if (!emp || !emp.hr_hremployeeid) return res.status(404).json({ error: 'Employee not found.' });
+    const request = lifecycle.findLongLeave(emp.hr_longleavejson, req.params.reqId);
+    if (!request) return res.status(404).json({ error: 'Long-Leave request not found.' });
+    if (request.status !== lifecycle.LL_STATUS.PENDING) return res.status(409).json({ error: `This Long-Leave request is already ${request.status}.` });
+
+    const prev = statusLabel(emp);
+    const by = req.user.name || req.user.email || 'HR';
+    const now = new Date().toISOString();
+    const approved = action === 'approve';
+
+    if (approved && prev !== lifecycle.STATUS.ACTIVE) {
+      return res.status(409).json({ error: 'Only an active employee can be placed on Long Leave.' });
+    }
+
+    const newStatus = approved ? lifecycle.STATUS.LONG_LEAVE : prev;
+    const event = lifecycle.buildEvent({
+      action: approved ? lifecycle.ACTION.LONG_LEAVE_APPROVED : lifecycle.ACTION.LONG_LEAVE_REJECTED,
+      prevStatus: prev, newStatus, effectiveDate: request.startDate, reason: request.leaveType,
+      remarks: remarks || request.remarks || '', docId: request.docId, by, byId: req.user.id, at: now,
+    });
+    const writes = {
+      hr_longleavejson: lifecycle.replaceInBlob(emp.hr_longleavejson, request.id, {
+        status: approved ? lifecycle.LL_STATUS.APPROVED : lifecycle.LL_STATUS.REJECTED,
+        decidedBy: by, decidedAt: now, decisionRemarks: remarks || '',
+      }),
+      hr_lifecyclejson: lifecycle.appendToBlob(emp.hr_lifecyclejson, event),
+    };
+    if (approved) writes.hr_status = toValue('hr_employee_status', lifecycle.STATUS.LONG_LEAVE);
+    await updateStrippingOptionalShift(ENTITY, req.params.id, writes);
+
+    req._audit = { ...(req._audit || {}), action: 'employees.longleave', details: JSON.stringify({ employee: emp.hr_hremployee1 || '', op: action, reqId: request.id, newStatus }) };
+    liveFeed({ type: approved ? 'long_leave_approved' : 'long_leave_rejected', title: `Long Leave ${approved ? 'Approved' : 'Rejected'}`, name: emp.hr_hremployee1, meta: { by, leaveType: request.leaveType } });
+    res.json({ id: req.params.id, employee: emp.hr_hremployee1 || '', previousStatus: prev, status: newStatus, decision: action, reqId: request.id, event });
+  } catch (err) { next(err); }
+});
+
+// GET /api/employees/:id/lifecycle — the profile Lifecycle History (append-only) + the
+// employee's Long-Leave requests. Self or HR only; read-only (history is never editable).
+router.get('/:id/lifecycle', async (req, res, next) => {
+  try {
+    const isHR = ['super_admin', 'hr_manager'].includes(req.user.role);
+    if (!isHR && req.user.id !== req.params.id) return res.status(403).json({ error: 'Access denied' });
+    const emp = await readLifecycleState(req.params.id);
+    if (!emp || !emp.hr_hremployeeid) return res.status(404).json({ error: 'Employee not found.' });
+    const history = lifecycle.parseJsonArray(emp.hr_lifecyclejson).slice().reverse();   // newest first
+    const longLeave = lifecycle.parseJsonArray(emp.hr_longleavejson).slice().reverse();
+    res.json({
+      id: req.params.id, employee: emp.hr_hremployee1 || '',
+      status: statusLabel(emp), relievingDate: emp.hr_relievingdate || '',
+      history, longLeave,
+    });
+  } catch (err) { next(err); }
+});
+
+// DELETE /api/employees/:id (soft delete) — legacy quick-deactivate (no exit metadata).
+// The richer Employee Exit flow is PATCH /:id/deactivate. Kept for backward compatibility.
 router.delete('/:id', requireAnyPermission('employees.delete'), async (req, res, next) => {
   try {
     await d365.update(ENTITY, req.params.id, { hr_status: toValue('hr_employee_status', 'inactive') });
@@ -790,6 +1023,7 @@ router.post('/meta/sync-etime', requireAnyPermission('employees.edit'), async (r
 
 module.exports = router;
 // Exposed for access-control / resolver unit tests.
+module.exports.assertEmployeeActive = assertEmployeeActive;   // active-employee gate (attendance/leave reuse this)
 module.exports.resolvePhoto = resolvePhoto;
 module.exports.validPhotoUrl = validPhotoUrl;
 module.exports.maxEmployeeCodeNumber = maxEmployeeCodeNumber;

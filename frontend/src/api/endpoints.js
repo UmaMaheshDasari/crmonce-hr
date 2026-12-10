@@ -39,6 +39,12 @@ export const employeeApi = {
   pendingVerifications: () => api.get('/employees/verifications/pending'),
   backfillCodes: () => api.post('/employees/meta/backfill-codes'),
   syncEtime: (employees) => api.post('/employees/meta/sync-etime', { employees }),
+  // ── Employee Lifecycle (HR-authorised) ──
+  deactivate: (id, data) => api.patch(`/employees/${id}/deactivate`, data),          // { relievingDate, exitReason, remarks }
+  reactivate: (id, data) => api.patch(`/employees/${id}/reactivate`, data),          // { joiningDate, reason, remarks }
+  longLeaveSubmit: (id, data) => api.post(`/employees/${id}/long-leave`, data),      // { leaveType, startDate, expectedReturnDate, docId, remarks }
+  longLeaveDecide: (id, reqId, data) => api.patch(`/employees/${id}/long-leave/${reqId}`, data),  // { action:'approve'|'reject', remarks }
+  lifecycle: (id) => api.get(`/employees/${id}/lifecycle`),                           // history + long-leave requests
 };
 
 // ── Attendance ───────────────────────────────────────────────────

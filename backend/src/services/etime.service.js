@@ -70,7 +70,7 @@ class ZKDeviceService {
   async resolveEmployeeId(deviceUserId) {
     const { data } = await d365.getList(d365.constructor.entities.employee, {
       filter: `hr_etimecode eq '${deviceUserId}'`,
-      select: 'hr_hremployeeid,hr_hremployee1',
+      select: 'hr_hremployeeid,hr_hremployee1,hr_status',
     });
     return data?.[0] || null;
   }
@@ -127,7 +127,8 @@ class ZKDeviceService {
   // Core sync: pull logs from device → group → upsert into D365
   async syncAttendance(fromDate, toDate) {
     const allLogs = await this.fetchAttendanceLogs();
-    const results = { synced: 0, skipped: 0, errors: [], total_logs: allLogs.length };
+    const results = { synced: 0, skipped: 0, skippedInactive: 0, errors: [], total_logs: allLogs.length };
+    const ACTIVE_STATUS = toValue('hr_employee_status', 'active');
 
     // Filter logs by date range
     const from = fromDate ? new Date(fromDate) : new Date('2000-01-01');
@@ -147,6 +148,12 @@ class ZKDeviceService {
         const employee = await this.resolveEmployeeId(entry.deviceUserId);
         if (!employee) {
           results.skipped++;
+          continue;
+        }
+        // A deactivated (Inactive) or Long-Leave employee gets no new device attendance.
+        // Fail-open when status is absent (unchanged behaviour for unpopulated records).
+        if (employee.hr_status !== undefined && employee.hr_status !== null && employee.hr_status !== ACTIVE_STATUS) {
+          results.skippedInactive++;
           continue;
         }
 

@@ -29,6 +29,14 @@ async function requireWebCheckinEnabled(req, res, next) {
   } catch (err) { next(err); }
 }
 
+// A deactivated (Inactive) or Long-Leave (on_leave) employee must NOT be able to punch.
+// Enforced server-side on every web punch regardless of the UI (403 with a clear reason).
+const { assertEmployeeActive } = require('../../services/employee-active.guard');
+async function requireActiveEmployee(req, res, next) {
+  try { await assertEmployeeActive(req.user.id, { action: 'punch attendance' }); return next(); }
+  catch (err) { if (err.status === 403) return res.status(403).json({ error: err.message }); return next(err); }
+}
+
 router.use('/leave', leaveRoutes);
 router.use('/comp-off', compOffRoutes);
 router.use('/historical-requests', require('./historical-attendance.routes'));
@@ -410,7 +418,7 @@ async function findOpenPriorRecord(employeeId, today) {
 }
 
 // POST /api/attendance/checkin — append an IN punch (only when currently OUT/none)
-router.post('/checkin', requireAnyPermission('attendance.view'), requireWebCheckinEnabled, async (req, res, next) => {
+router.post('/checkin', requireAnyPermission('attendance.view'), requireActiveEmployee, requireWebCheckinEnabled, async (req, res, next) => {
   try {
     const employeeId = req.user.id;
     const shift = await getEmployeeShift(employeeId);
@@ -449,7 +457,7 @@ router.post('/checkin', requireAnyPermission('attendance.view'), requireWebCheck
 });
 
 // POST /api/attendance/checkout — append an OUT punch (only when currently IN). Session stays open.
-router.post('/checkout', requireAnyPermission('attendance.view'), requireWebCheckinEnabled, async (req, res, next) => {
+router.post('/checkout', requireAnyPermission('attendance.view'), requireActiveEmployee, requireWebCheckinEnabled, async (req, res, next) => {
   try {
     const employeeId = req.user.id;
     const shift = await getEmployeeShift(employeeId);
