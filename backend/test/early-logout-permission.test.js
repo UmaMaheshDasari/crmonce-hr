@@ -172,6 +172,13 @@ test('Early Logout 1 hour early (post-effective) → manager_pending (requires H
   assert.strictEqual(payload.hr_managerstatus, 'pending');
 });
 
+test('Early Logout create persists the SUBMITTED logout time verbatim (never a last punch)', async () => {
+  const creates = stub({ shiftStart: '09:00', shiftEnd: '18:00' });
+  await earlyLogout('17:30');   // employee's chosen time (create() has no knowledge of punches)
+  assert.strictEqual(creates[0].payload.hr_actualtime, '17:30', 'exactly the submitted time is saved');
+  assert.strictEqual(creates[0].payload.hr_expectedtime, '18:00', 'reference stored is the shift END');
+});
+
 test('Early Logout PRE-effective (before 2026-11-01) → legacy information-only submitted', async () => {
   // Generous backdate window so the fixed pre-effective date stays submittable as time passes.
   const creates = stub({ shiftStart: '09:00', shiftEnd: '18:00', backdatedDays: 100000 });

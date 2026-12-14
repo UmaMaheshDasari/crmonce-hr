@@ -25,9 +25,9 @@ const EMP = d365.constructor.entities.employee;
 const LATE = d365.constructor.entities.lateLogin;
 
 // Drive the REAL express router with a mock req/res (the inline isHR guard runs as in production).
-function callRoute(method, url, user) {
+function callRoute(method, url, user, body = {}, query = {}) {
   return new Promise((resolve) => {
-    const req = { method, url, originalUrl: url, headers: {}, user, params: {}, body: {}, query: {} };
+    const req = { method, url, originalUrl: url, headers: {}, user, params: {}, body, query };
     const res = {
       statusCode: 200,
       status(c) { this.statusCode = c; return this; },
@@ -74,15 +74,48 @@ for (const role of ['hr_manager', 'super_admin']) {
 
 // ── F / G: both HR roles can REJECT via the route ────────────────────────────
 for (const role of ['hr_manager', 'super_admin']) {
-  test(`${role} rejects via route → manager_rejected, employee emailed`, async () => {
-    const res = await callRoute('PATCH', '/REC1/reject', { id: `U-${role}`, name: 'Approver', role });
+  test(`${role} rejects via route → manager_rejected, reason recorded, employee emailed`, async () => {
+    const res = await callRoute('PATCH', '/REC1/reject', { id: `U-${role}`, name: 'Approver', role }, { reason: 'Shift coverage gap' });
     assert.strictEqual(res.status, 200);
     assert.strictEqual(res.body.status, 'manager_rejected');
     assert.strictEqual(updates[0].hr_managerstatus, 'rejected');
+    assert.match(updates[0].hr_remarks, /Rejected: Shift coverage gap/, 'rejection reason persisted');
     await flush();
     assert.ok(mailed.some(m => m.to === 'emp@crmonce.com' && /Rejected/i.test(m.subject)), 'employee notified of rejection');
   });
 }
+
+// ── Rejection reason is MANDATORY (enforced server-side) ─────────────────────
+test('reject without a reason → 400, no status change', async () => {
+  const res = await callRoute('PATCH', '/REC1/reject', { id: 'U1', name: 'HR', role: 'hr_manager' }, {});
+  assert.strictEqual(res.status, 400);
+  assert.match(res.body.error, /rejection reason is required/i);
+  assert.strictEqual(updates.length, 0, 'no record update when the reason is missing');
+});
+
+// ── List scoping: employees see only their OWN; HR sees all (or a chosen employee) ──
+test('employee GET / → list is scoped to their own employeeId (cannot view others)', async () => {
+  const origList = lateLogin.list;
+  let gotArgs = null;
+  lateLogin.list = async (args) => { gotArgs = args; return []; };
+  try {
+    const res = await callRoute('GET', '/', { id: 'E1', name: 'Emp', role: 'employee' }, {}, { requestType: 'early_logout', employeeId: 'E2' });
+    assert.strictEqual(res.status, 200);
+    assert.strictEqual(gotArgs.employeeId, 'E1', 'forced to the caller — a spoofed ?employeeId is ignored');
+  } finally { lateLogin.list = origList; }
+});
+
+test('HR GET / → sees all (employeeId undefined) or a chosen employee', async () => {
+  const origList = lateLogin.list;
+  let gotArgs = null;
+  lateLogin.list = async (args) => { gotArgs = args; return []; };
+  try {
+    await callRoute('GET', '/', { id: 'U1', name: 'HR', role: 'hr_manager' }, {}, { requestType: 'early_logout' });
+    assert.strictEqual(gotArgs.employeeId, undefined, 'HR with no filter sees all');
+    await callRoute('GET', '/', { id: 'U1', name: 'HR', role: 'hr_manager' }, {}, { requestType: 'early_logout', employeeId: 'E9' });
+    assert.strictEqual(gotArgs.employeeId, 'E9', 'HR can filter to a chosen employee');
+  } finally { lateLogin.list = origList; }
+});
 
 // ── H: an ordinary employee is 403 at the route guard (no decision made) ──────
 test('employee attempts approval → 403, no status change', async () => {
@@ -135,7 +168,7 @@ test('empty @odata.etag → 503 refused; no update, no audit, no email', async (
     ? { hr_email: 'emp@crmonce.com', hr_hremployee1: 'Emp' }
     : { hr_lateloginid: 'REC1', hr_employeeid: 'E1', hr_employeename: 'Emp', hr_status: 'manager_pending', hr_requesttype: 'early_logout', hr_date: '2026-11-21', '@odata.etag': '' });   // empty etag
   await assert.rejects(
-    () => lateLogin.managerDecision('REC1', 'rejected', { id: 'U1', name: 'HR', role: 'hr_manager' }),
+    () => lateLogin.managerDecision('REC1', 'rejected', { id: 'U1', name: 'HR', role: 'hr_manager' }, { reason: 'test' }),
     (e) => e.status === 503,
   );
   await flush();
@@ -170,7 +203,7 @@ test('two competing HR decisions race → exactly one succeeds; loser 409; first
   };
   const [a, b] = await Promise.allSettled([
     lateLogin.managerDecision('REC1', 'approved', { id: 'U-hr', name: 'HR', role: 'hr_manager' }),
-    lateLogin.managerDecision('REC1', 'rejected', { id: 'U-sa', name: 'SA', role: 'super_admin' }),
+    lateLogin.managerDecision('REC1', 'rejected', { id: 'U-sa', name: 'SA', role: 'super_admin' }, { reason: 'conflict' }),
   ]);
   const fulfilled = [a, b].filter(x => x.status === 'fulfilled');
   const rejected = [a, b].filter(x => x.status === 'rejected');

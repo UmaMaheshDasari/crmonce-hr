@@ -755,10 +755,15 @@ async function notifyPolicyOutcome({ employeeId, name, label, requestType, date,
  * (now counts); 'rejected' → manager_rejected (does NOT count). Employee is notified. No
  * attendance punch is touched.
  */
-async function managerDecision(id, decision, by) {
+async function managerDecision(id, decision, by, { reason } = {}) {
   const row = await getRaw(id);
   if (String(row.hr_status) !== PP.STATUS.MANAGER_PENDING) {
     const e = new Error('Only a request pending manager approval can be decided.'); e.status = 409; throw e;
+  }
+  // A rejection REQUIRES a reason (shown to the employee). Validated before any write.
+  const rejectReason = String(reason || '').trim();
+  if (decision === 'rejected' && !rejectReason) {
+    const e = new Error('A rejection reason is required.'); e.status = 400; throw e;
   }
   // MANDATORY optimistic concurrency: an approval/rejection is NEVER written without a valid
   // ETag, so two approvers can never both commit. A missing/empty ETag means concurrency
@@ -770,11 +775,16 @@ async function managerDecision(id, decision, by) {
     const e = new Error('Approval could not be processed: concurrency validation is unavailable. Please retry.'); e.status = 503; throw e;
   }
   const status = decision === 'approved' ? PP.STATUS.MANAGER_APPROVED : PP.STATUS.MANAGER_REJECTED;
+  const patch = { hr_status: status, hr_managerstatus: decision, hr_approvedby: by?.name || '', hr_approveddate: today() };
+  // Persist the rejection reason (shown to the employee) without losing their original remarks.
+  if (decision === 'rejected') {
+    patch.hr_remarks = row.hr_remarks ? `Rejected: ${rejectReason}\n(Original remarks: ${row.hr_remarks})` : `Rejected: ${rejectReason}`;
+  }
   // Condition the write on the ETag. If another HR Manager / Super Admin decided between our read
   // and write, the ETag changed → Dataverse returns 412, surfaced as 409 WITHOUT overwriting the
   // first decision.
   try {
-    await d365.update(LATE, id, { hr_status: status, hr_managerstatus: decision, hr_approvedby: by?.name || '', hr_approveddate: today() }, { ifMatch: etag });
+    await d365.update(LATE, id, patch, { ifMatch: etag });
   } catch (err) {
     if (d365._isPreconditionFailed?.(err) || err?.response?.status === 412 || err?.status === 412) {
       const e = new Error('This request was already decided by another approver.'); e.status = 409; throw e;
@@ -791,11 +801,11 @@ async function managerDecision(id, decision, by) {
     if (to && notif?.sendEmail) {
       const msg = decision === 'approved'
         ? `Your ${label} on ${time.fmtDate(row.hr_date)} has been approved by ${by?.name || 'your manager'}.`
-        : `Your ${label} on ${time.fmtDate(row.hr_date)} has been rejected by ${by?.name || 'your manager'}. It will not count toward your monthly permissions.`;
+        : `Your ${label} on ${time.fmtDate(row.hr_date)} has been rejected by ${by?.name || 'your manager'}.<br/>Reason: ${esc(rejectReason)}`;
       try { await notif.sendEmail(to, `${label} ${decision === 'approved' ? 'Approved' : 'Rejected'} (${time.fmtDate(row.hr_date)})`, `<p>Dear ${esc(row.hr_employeename || 'Employee')},</p><p>${msg}</p>`, { from: hrSender(), cc: mergeCc([infoSender()], { excludeTo: [to], from: hrSender() }), meta: { type: 'permission_policy' } }); } catch (_) {}
     }
   })().catch(() => {});
-  return shape({ ...row, hr_status: status, hr_managerstatus: decision, hr_approvedby: by?.name || '', hr_approveddate: today() });
+  return shape({ ...row, ...patch });
 }
 
 // Employee cancels their own submitted request (or HR).
