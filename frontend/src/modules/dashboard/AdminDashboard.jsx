@@ -139,9 +139,13 @@ export default function AdminDashboard() {
   const d = data?.data;
   const k = d?.kpis, a = d?.actions, t = d?.today, lv = d?.leave;
 
-  // Org-wide Late Login summary (this month) — INFORMATIONAL only (no approval).
+  // Org-wide Late Login summary (this month) — INFORMATIONAL only (NO approval workflow;
+  // Late Login records are auto-recorded as 'submitted', never manager_pending). The dashboard
+  // card therefore shows this month's SUBMITTED count (a record, not a pending action) and links
+  // to the Late Login page. Same card style as the approval cards, aligned query options (focus
+  // refetch + retry) so loading/error/refresh behave consistently.
   const llMonth = format(new Date(), 'yyyy-MM');
-  const { data: llRes } = useQuery({ queryKey: ['late-login-summary', 'admin', llMonth], queryFn: () => lateLoginApi.summary({ month: llMonth }).then(r => r.data), refetchInterval: 60000 });
+  const { data: llRes, isLoading: llLoading, isError: llError, refetch: llRefetch } = useQuery({ queryKey: ['late-login-summary', 'admin', llMonth], queryFn: () => lateLoginApi.summary({ month: llMonth }).then(r => r.data), refetchInterval: 60000, refetchOnWindowFocus: true, retry: 1 });
   const ll = llRes || null;
 
   // ── Pending Approvals — reuse the SAME list APIs the approval pages use. The
@@ -197,7 +201,7 @@ export default function AdminDashboard() {
     .sort((a, b) => String(b.date).slice(0, 10).localeCompare(String(a.date).slice(0, 10)));
   const pendingLoading = leaveQ.isLoading || corrQ.isLoading || compQ.isLoading || histQ.isLoading;
   const pendingError = leaveQ.isError || corrQ.isError || compQ.isError || histQ.isError;
-  const refreshPending = () => { leaveQ.refetch(); corrQ.refetch(); compQ.refetch(); histQ.refetch(); elQ.refetch(); };
+  const refreshPending = () => { leaveQ.refetch(); corrQ.refetch(); compQ.refetch(); histQ.refetch(); elQ.refetch(); llRefetch(); };
   const lateLoginInfoCount = ll ? (Number(ll.submitted) || 0) : 0;
 
   const invalidate = () => qc.invalidateQueries({ queryKey: ['admin-summary'] });
@@ -274,15 +278,10 @@ export default function AdminDashboard() {
           <ApprovalCard icon={CalendarDaysIcon} label="Comp Off" count={compOffRows.length} to="/comp-off" loading={compQ.isLoading && !compQ.data} error={compQ.isError} iconBg="bg-violet-50" iconColor="text-violet-600" />
           <ApprovalCard icon={ClockIcon} label="Historical Attendance" count={historicalRows.length} to="/historical-attendance-requests" loading={histQ.isLoading && !histQ.data} error={histQ.isError} iconBg="bg-sky-50" iconColor="text-sky-600" />
           <ApprovalCard icon={ArrowRightOnRectangleIcon} label="Early Logout" count={elQ.data?.length || 0} to="/early-logout-requests" loading={elQ.isLoading && !elQ.data} error={elQ.isError} iconBg="bg-rose-50" iconColor="text-rose-600" />
+          {/* Late Login — INFORMATIONAL (no approval). Count = this month's submitted records; links
+              to the Late Login page. Styled as a card for consistency with the approval cards above. */}
+          <ApprovalCard icon={ArrowLeftOnRectangleIcon} label="Late Login (this month)" count={lateLoginInfoCount} to="/late-login" loading={llLoading && !ll} error={llError} iconBg="bg-indigo-50" iconColor="text-indigo-600" />
         </div>
-
-        {/* Late Login is INFORMATIONAL-only (no approval) — shown as a note, never as an approve action */}
-        {lateLoginInfoCount > 0 && (
-          <div className="mb-4 flex items-center justify-between gap-2 rounded-lg bg-slate-50 border border-slate-100 px-3 py-2">
-            <p className="text-xs text-slate-600"><span className="font-semibold text-slate-700">Late Login:</span> {lateLoginInfoCount} submitted this month.</p>
-            <Link to="/late-login" className="text-xs font-semibold text-indigo-600 hover:text-indigo-700 whitespace-nowrap">View →</Link>
-          </div>
-        )}
 
         {/* Combined Action Required list */}
         <div className="overflow-x-auto">
