@@ -180,7 +180,7 @@ router.patch('/:id/approve', async (req, res, next) => {
 router.patch('/:id/reject', async (req, res, next) => {
   try {
     if (!isHR(req.user)) return res.status(403).json({ error: 'Only HR / Admin can reject a permission request.' });
-    res.json(await lateLogin.managerDecision(req.params.id, 'rejected', req.user));
+    res.json(await lateLogin.managerDecision(req.params.id, 'rejected', req.user, { reason: req.body?.reason }));
   } catch (err) { if (err.status) return res.status(err.status).json({ error: err.message }); next(err); }
 });
 
