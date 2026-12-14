@@ -63,6 +63,20 @@ router.get('/policy', async (req, res, next) => {
   } catch (_) { res.json({ graceMinutes: 15, maxPerMonth: 3, backdatedDays: 30, allowFuture: true, approvalRequired: true, attendanceMode: 'late_present', shiftStart: '', shiftEnd: '', usage: null }); }
 });
 
+// GET /early-logout-preview?date=YYYY-MM-DD[&employeeId=] — for the Early Logout form:
+// the shift END, the employee's LAST punch for that date (auto-detected logout), the early-by
+// minutes, and whether it is within the 4-hour cap (beyond → apply a half-day leave). HR may
+// target a selected employee; everyone else is scoped to themselves. Always resolves (fields
+// degrade to ''/null when attendance/shift data is unavailable, so the form stays usable).
+router.get('/early-logout-preview', async (req, res) => {
+  try {
+    const targetId = (isHR(req.user) && req.query.employeeId) ? req.query.employeeId : req.user.id;
+    res.json(await lateLogin.earlyLogoutPreview(targetId, req.query.date));
+  } catch (_) {
+    res.json({ shiftEnd: '', lastPunch: '', earlyMinutes: null, withinLimit: true, limitMinutes: 240 });
+  }
+});
+
 // GET /summary — dashboard counts (self, or HR ?employeeId; ?month=YYYY-MM).
 router.get('/summary', async (req, res, next) => {
   try {

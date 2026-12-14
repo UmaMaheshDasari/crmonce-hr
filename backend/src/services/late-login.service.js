@@ -211,11 +211,17 @@ function lateByMinutes(expectedTime, actualTime) {
 }
 
 // ── Permission window (spec: Late Login AND Early Logout) ─────────────────────
-// Up to and INCLUDING 2 hours → a permission request is allowed; MORE than 2 hours
-// → blocked (the employee must apply for Leave instead). Enforced server-side here
-// (never rely on the UI); the UI mirrors the same rule and message.
-const MAX_PERMISSION_MINUTES = 120;
+// Each type has its OWN cap; within it → allowed, beyond it → blocked (apply for
+// leave instead). Enforced server-side here (never rely on the UI); the UI mirrors it.
+//   • Late Login  : up to and INCLUDING 2 hours.
+//   • Early Logout: up to and INCLUDING 4 hours; beyond 4h → apply a HALF-DAY leave.
+const MAX_PERMISSION_MINUTES = 120;          // Late Login cap (2h)
+const EARLY_LOGOUT_MAX_MINUTES = 240;        // Early Logout cap (4h)
 const LIMIT_MESSAGE = 'Permission is allowed only up to 2 hours. Please apply for leave for a longer duration.';
+const EARLY_LIMIT_MESSAGE = 'Early logout of more than 4 hours is not allowed. Please apply for a half-day leave instead.';
+// The cap that applies to a given request type.
+const maxMinutesFor = (requestType) => (requestType === 'early_logout' ? EARLY_LOGOUT_MAX_MINUTES : MAX_PERMISSION_MINUTES);
+const limitMessageFor = (requestType) => (requestType === 'early_logout' ? EARLY_LIMIT_MESSAGE : LIMIT_MESSAGE);
 
 /**
  * Evaluate a Late Login / Early Logout against the employee's shift — PURE & overnight-aware.
@@ -244,7 +250,7 @@ function evaluatePermission({ requestType, shiftStart, shiftEnd, time }) {
     if (isEarly) {
       if (tAbs <= sMin || tAbs >= endAbs) return { minutes: null, error: 'range' };   // not before shift end
       const early = endAbs - tAbs;
-      return early > MAX_PERMISSION_MINUTES ? { minutes: early, error: 'limit' } : { minutes: early, error: null };
+      return early > EARLY_LOGOUT_MAX_MINUTES ? { minutes: early, error: 'limit' } : { minutes: early, error: null };
     }
     if (tAbs <= sMin || tAbs > endAbs) return { minutes: null, error: 'range' };       // not after shift start / outside shift
     const late = tAbs - sMin;
@@ -276,6 +282,49 @@ function permissionMinutes({ requestType, ref, time }) {
   return requestType === 'early_logout'
     ? (((r - t) % 1440) + 1440) % 1440    // logout → shift END
     : (((t - r) % 1440) + 1440) % 1440;   // shift START → login
+}
+
+// The LAST (logout) punch "HH:MM" for an employee on a date, from the authoritative
+// attendance record, or '' when there is no record / no punch yet. Best-effort (a read
+// failure or an un-synced day returns '' so Early Logout falls back to manual entry).
+async function lastPunchFor(employeeId, date) {
+  try {
+    const ds = String(date || '').slice(0, 10);
+    if (!employeeId || !ds) return '';
+    const { data } = await d365.getList(ATT, {
+      select: ATT_PUNCH_SELECT,
+      filter: `_hr_hremployee_value eq '${esc(employeeId)}' and hr_date eq ${ds}`, top: 1,
+    });
+    const rec = (data && data[0]) || null;
+    if (!rec) return '';
+    const times = (punchesFromRecord(rec) || []).map((p) => (p && p.t) || p).filter(Boolean);
+    const last = times.length ? times[times.length - 1] : '';
+    const m = String(last || '').match(/(\d{1,2}):(\d{2})/);
+    return m ? `${String(+m[1]).padStart(2, '0')}:${m[2]}` : '';
+  } catch { return ''; }
+}
+
+/**
+ * Early Logout preview for the submit form: resolve the employee's shift END for the date,
+ * read their LAST punch (auto-detected logout), and compute the early-by minutes + whether it
+ * is within the 4-hour permission cap. The UI auto-fills the logout time from `lastPunch`,
+ * shows `earlyMinutes`, and (when !withinLimit) tells the employee to apply a half-day leave.
+ * All fields degrade gracefully ('' / null) when attendance/shift data is unavailable.
+ */
+async function earlyLogoutPreview(employeeId, date) {
+  const ds = String(date || '').slice(0, 10);
+  const window = await resolveShiftWindow(employeeId, ds).catch(() => ({}));
+  const shiftEnd = window.end || '';
+  const lastPunch = await lastPunchFor(employeeId, ds);
+  let earlyMinutes = null, withinLimit = true;
+  if (shiftEnd && lastPunch) {
+    const ev = evaluatePermission({ requestType: 'early_logout', shiftStart: window.start || '', shiftEnd, time: lastPunch });
+    if (!ev.skipped && ev.error !== 'range') {
+      earlyMinutes = ev.minutes;
+      withinLimit = ev.error !== 'limit';
+    }
+  }
+  return { shiftEnd, lastPunch, earlyMinutes, withinLimit, limitMinutes: EARLY_LOGOUT_MAX_MINUTES };
 }
 
 /**
@@ -436,7 +485,7 @@ async function create({ employeeId, employeeName, date, expectedTime, actualTime
     const ev = evaluatePermission({ requestType, shiftStart, shiftEnd, time: actualTime });
     if (!ev.skipped) {
       if (ev.error === 'range') { const e = new Error(rangeMessage(requestType)); e.status = 400; throw e; }
-      if (ev.error === 'limit') { const e = new Error(LIMIT_MESSAGE); e.status = 400; throw e; }
+      if (ev.error === 'limit') { const e = new Error(limitMessageFor(requestType)); e.status = 400; throw e; }
     }
   }
   // Late Login is INFORMATION-ONLY and exempt from the monthly permission policy — only
@@ -915,6 +964,8 @@ module.exports = {
   lateByMinutes, emailLateLoginInfoToHR, emailLeaveRequired, hasCheckIn, verifyTodaysAttendance,
   resolveShiftStart, resolveShiftEnd, resolveShiftWindow,
   evaluatePermission, permissionMinutes, rangeMessage, MAX_PERMISSION_MINUTES, LIMIT_MESSAGE,
+  EARLY_LOGOUT_MAX_MINUTES, EARLY_LIMIT_MESSAGE, maxMinutesFor, limitMessageFor,
+  lastPunchFor, earlyLogoutPreview,
   existingLateFor, recordPunchLateEvent, reversePunchAutoRecord, markAutoRecordIneligible, AUTO_CREATED_BY,
   notifyPolicyOutcome, notifyEarlyLogoutApprovalRequired, hrManagerEmails, superAdminEmails,
 };
