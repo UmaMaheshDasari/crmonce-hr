@@ -76,15 +76,6 @@ export default function LoginPage() {
         <div className="pointer-events-none absolute -bottom-28 -left-16 w-[28rem] h-[28rem] rounded-full" style={{ background: 'radial-gradient(circle, rgba(74,163,223,0.20) 0%, transparent 70%)' }} />
         <div className="pointer-events-none absolute top-1/2 left-1/3 w-[22rem] h-[22rem] rounded-full" style={{ background: 'radial-gradient(circle, rgba(46,204,113,0.14) 0%, transparent 70%)' }} />
 
-        <div className="relative">
-          <div className="text-3xl font-bold tracking-wide">
-            <span style={{ color: '#E84C88' }}>CRM</span>
-            <span className="text-white/30 mx-1">|</span>
-            <span className="text-white">ONCE</span>
-          </div>
-          <p className="text-white/40 text-[11px] tracking-[0.25em] uppercase mt-1.5">(OPC) Private Limited</p>
-        </div>
-
         <div className="relative max-w-md">
           <h2 className="text-3xl xl:text-4xl font-bold leading-tight tracking-tight" style={{ textWrap: 'balance' }}>
             Your HR workspace,<br />all in one portal.
