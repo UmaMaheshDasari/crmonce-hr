@@ -132,6 +132,7 @@ export const compOffApi = {
 export const lateLoginApi = {
   list: (params) => api.get('/attendance/late-login', { params }),
   policy: (params) => api.get('/attendance/late-login/policy', { params }),
+  earlyLogoutPreview: (params) => api.get('/attendance/late-login/early-logout-preview', { params }),
   summary: (params) => api.get('/attendance/late-login/summary', { params }),
   create: (data) => api.post('/attendance/late-login', data),
   cancel: (id) => api.patch(`/attendance/late-login/${id}/cancel`),

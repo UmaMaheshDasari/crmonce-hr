@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { lateLoginApi, employeeApi, requestLifecycleApi } from '../../api/endpoints';
 import { useAuth } from '../../context/AuthContext';
@@ -32,9 +32,12 @@ const CFG = {
     key: 'early-logout', file: 'early-logouts',
   },
 };
-// Permission is allowed only up to 2 hours (spec §2); beyond that the employee applies for leave.
+// Permission caps (mirrors the server). Late Login: 2h → beyond, apply for leave.
+// Early Logout: 4h → beyond, apply a HALF-DAY leave.
 const MAX_MIN = 120;
+const EARLY_MAX_MIN = 240;
 const LIMIT_MSG = 'Permission is allowed only up to 2 hours. Please apply for leave for a longer duration.';
+const EARLY_LIMIT_MSG = 'Early logout of more than 4 hours is not allowed. Please apply for a half-day leave instead.';
 
 const inp = 'w-full h-10 px-3 bg-gray-50 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400';
 const STATUS = {
@@ -88,18 +91,37 @@ function SubmitModal({ requestType, cfg, isHR, employees, policy, editRecord, on
     queryFn: () => lateLoginApi.policy({ employeeId: f.employeeId, requestType }).then(r => r.data),
     enabled: !isEdit && isHR && !!f.employeeId,
   });
-  const shiftOf = (p) => (requestType === 'early_logout' ? p?.shiftEnd : p?.shiftStart);
+  const isEarly = requestType === 'early_logout';
+  const shiftOf = (p) => (isEarly ? p?.shiftEnd : p?.shiftStart);
   const shiftTime = (isEdit ? (editRecord.expectedTime || shiftOf(policy))
     : ((isHR && f.employeeId) ? shiftOf(empPolicy) : shiftOf(policy))) || '';
+
+  // Early Logout: the logout time is AUTO-detected from the employee's LAST punch for the
+  // selected date (not typed). Refetched whenever the date (or HR-selected employee) changes.
+  const previewEmp = (isHR && !isEdit) ? f.employeeId : undefined;
+  const { data: preview } = useQuery({
+    queryKey: [`${cfg.key}-elpreview`, previewEmp || 'self', f.date],
+    queryFn: () => lateLoginApi.earlyLogoutPreview({ date: f.date, employeeId: previewEmp }).then(r => r.data),
+    enabled: isEarly && !isEdit && !!f.date && (!(isHR) || !!f.employeeId),
+  });
+  const autoPunch = isEarly && !isEdit ? (preview?.lastPunch || '') : '';
+  // When a last punch is detected, drive the logout time from it (read-only). If none is found
+  // (day not yet synced), the field stays editable so the employee can still submit manually.
+  useEffect(() => {
+    if (autoPunch) setF(p => (p.actualTime === autoPunch ? p : { ...p, actualTime: autoPunch }));
+  }, [autoPunch]);
 
   const backdatedDays = Number(policy?.backdatedDays) || 30;
   const minDate = format(subDays(new Date(), backdatedDays), 'yyyy-MM-dd');
   const maxDate = policy?.allowFuture ? undefined : todayStr;
 
+  const cap = isEarly ? EARLY_MAX_MIN : MAX_MIN;
+  const capMsg = isEarly ? EARLY_LIMIT_MSG : LIMIT_MSG;
   const diff = (shiftTime && f.actualTime) ? permMin(requestType, shiftTime, f.actualTime) : null;
-  // 0 = on the shift boundary (not late / not early); > 2h = must apply for leave.
-  const timeError = (diff === 0) ? (requestType === 'early_logout' ? 'Logout Time must be earlier than Shift End Time.' : 'Late Login Time must be later than Shift Start Time.')
-    : (diff != null && diff > MAX_MIN) ? LIMIT_MSG : '';
+  // 0 = on the shift boundary (not late / not early). Beyond the cap → apply for leave
+  // (half-day leave for Early Logout over 4h).
+  const timeError = (diff === 0) ? (isEarly ? 'Logout Time must be earlier than Shift End Time.' : 'Late Login Time must be later than Shift Start Time.')
+    : (diff != null && diff > cap) ? capMsg : '';
 
   const mut = useMutation({
     mutationFn: () => (isEdit
@@ -125,12 +147,14 @@ function SubmitModal({ requestType, cfg, isHR, employees, policy, editRecord, on
         </div>
         <div className="p-6 space-y-4">
           <div className="text-xs text-gray-500 space-y-1">
-            <p>Max <b>2 hours</b> per request; for longer, please apply for Leave.</p>
-            {requestType === 'early_logout' && (
+            {requestType === 'early_logout' ? (
               <>
+                <p>The logout time is taken from your <b>last punch</b> on the selected date. Allowed up to <b>4 hours</b> early; beyond that, please apply for a <b>half-day leave</b>.</p>
                 <p>Every Early Logout request requires <b>HR / Admin approval</b>. No leave or salary is deducted.</p>
                 {policy?.usage && <p className="font-semibold text-gray-700">This month: {policy.usage.used} Early Logout {policy.usage.used === 1 ? 'request' : 'requests'} submitted.</p>}
               </>
+            ) : (
+              <p>Max <b>2 hours</b> per request; for longer, please apply for Leave.</p>
             )}
           </div>
           {isHR && !isEdit && (
@@ -152,10 +176,26 @@ function SubmitModal({ requestType, cfg, isHR, employees, policy, editRecord, on
                 className={`${inp} bg-gray-100 text-gray-600 cursor-not-allowed`} />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-gray-600 mb-1">{cfg.timeLabel}</label>
-              <input type="time" className={`${inp} ${timeError ? 'border-red-300 ring-2 ring-red-500/20' : ''}`} value={f.actualTime} onChange={e => setF(p => ({ ...p, actualTime: e.target.value }))} />
+              <label className="flex items-center justify-between text-xs font-semibold text-gray-600 mb-1">
+                <span>{cfg.timeLabel}</span>
+                {autoPunch && <span className="text-[10px] font-medium text-indigo-500 bg-indigo-50 border border-indigo-100 rounded px-1.5 py-0.5">Auto</span>}
+              </label>
+              <input
+                type="time"
+                readOnly={!!autoPunch}
+                className={`${inp} ${autoPunch ? 'bg-gray-100 text-gray-600 cursor-not-allowed' : ''} ${timeError ? 'border-red-300 ring-2 ring-red-500/20' : ''}`}
+                value={f.actualTime}
+                onChange={e => { if (!autoPunch) setF(p => ({ ...p, actualTime: e.target.value })); }}
+              />
             </div>
           </div>
+          {isEarly && (
+            autoPunch
+              ? <p className="text-[11px] text-gray-500">Detected from your last punch on this date.</p>
+              : (!isEdit && f.date && (!isHR || f.employeeId) && preview && !preview.lastPunch)
+                ? <p className="text-[11px] text-gray-500">No punch found for this date yet — enter your logout time manually.</p>
+                : null
+          )}
           {timeError ? (
             <p className="text-xs font-semibold text-red-600">{timeError}</p>
           ) : (shiftTime && f.actualTime && diff > 0 && (
