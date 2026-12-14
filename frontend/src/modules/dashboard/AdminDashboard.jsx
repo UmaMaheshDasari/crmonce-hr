@@ -155,6 +155,12 @@ export default function AdminDashboard() {
   // Historical Attendance pending requests (HR/Super Admin action queue). status:'pending' only —
   // more_info is waiting on the employee, approved/rejected are done, so none count here.
   const histQ = useQuery({ queryKey: ['pending', 'historical'], queryFn: () => historicalAttendanceApi.list({ status: 'pending' }).then(r => r.data?.data || []), refetchInterval: 60000, refetchOnWindowFocus: true, retry: 1 });
+  // Early Logout requests awaiting an HR/Admin decision — reuses the late-login API
+  // (requestType='early_logout') with a SERVER-SIDE status filter so ONLY 'manager_pending'
+  // records are returned (approved/rejected excluded at the source). Filtering server-side keeps
+  // the result to the small pending set — complete in one page — rather than paging all records.
+  // Count is the live list length (never hard-coded). Same pattern as the other approval cards.
+  const elQ = useQuery({ queryKey: ['pending', 'early-logout'], queryFn: () => lateLoginApi.list({ requestType: 'early_logout', status: 'manager_pending' }).then(r => r.data?.data || []), refetchInterval: 60000, refetchOnWindowFocus: true, retry: 1 });
 
   const leaveName = (l) => l['_hr_hremployee_value@OData.Community.Display.V1.FormattedValue'] || 'Employee';
   const leaveLevel = (l) => {
@@ -191,7 +197,7 @@ export default function AdminDashboard() {
     .sort((a, b) => String(b.date).slice(0, 10).localeCompare(String(a.date).slice(0, 10)));
   const pendingLoading = leaveQ.isLoading || corrQ.isLoading || compQ.isLoading || histQ.isLoading;
   const pendingError = leaveQ.isError || corrQ.isError || compQ.isError || histQ.isError;
-  const refreshPending = () => { leaveQ.refetch(); corrQ.refetch(); compQ.refetch(); histQ.refetch(); };
+  const refreshPending = () => { leaveQ.refetch(); corrQ.refetch(); compQ.refetch(); histQ.refetch(); elQ.refetch(); };
   const lateLoginInfoCount = ll ? (Number(ll.submitted) || 0) : 0;
 
   const invalidate = () => qc.invalidateQueries({ queryKey: ['admin-summary'] });
@@ -267,6 +273,7 @@ export default function AdminDashboard() {
           <ApprovalCard icon={PencilSquareIcon} label="Attendance Corrections" count={correctionRows.length} to="/attendance-requests" loading={corrQ.isLoading && !corrQ.data} error={corrQ.isError} iconBg="bg-orange-50" iconColor="text-orange-600" />
           <ApprovalCard icon={CalendarDaysIcon} label="Comp Off" count={compOffRows.length} to="/comp-off" loading={compQ.isLoading && !compQ.data} error={compQ.isError} iconBg="bg-violet-50" iconColor="text-violet-600" />
           <ApprovalCard icon={ClockIcon} label="Historical Attendance" count={historicalRows.length} to="/historical-attendance-requests" loading={histQ.isLoading && !histQ.data} error={histQ.isError} iconBg="bg-sky-50" iconColor="text-sky-600" />
+          <ApprovalCard icon={ArrowRightOnRectangleIcon} label="Early Logout" count={elQ.data?.length || 0} to="/early-logout-requests" loading={elQ.isLoading && !elQ.data} error={elQ.isError} iconBg="bg-rose-50" iconColor="text-rose-600" />
         </div>
 
         {/* Late Login is INFORMATIONAL-only (no approval) — shown as a note, never as an approve action */}
