@@ -84,28 +84,33 @@ test('a non-owner cannot edit a historical attendance → 403', async () => {
   await assert.rejects(() => lifecycle.edit({ type: 'historical_attendance', id: 'h1', edits: { reason: 'x' }, user: OTHER }), /Access denied/);
 });
 
-// ── Late Login / Early Logout: EDIT enforces the 2-hour permission window (spec §2/§3) ──
-// The permission adapters validate the time on EDIT too (never rely on the client); the
-// form submits the shift reference as expectedTime (shift START for late / END for early).
+// ── Late Login: EDIT is REASON-ONLY (information-only record) ──────────────────
+// Only hr_reason is written; date/login time/shift reference/remarks are IGNORED (never
+// trusted from the client), and the status is never touched. Early Logout is UNCHANGED and
+// still validates the 2-hour permission window on edit (see the Early Logout tests below).
 const permRow = (over = {}) => ({ hr_lateloginid: 'll1', hr_employeeid: OWNER.id, hr_employeename: 'V', hr_status: 'submitted', hr_managerstatus: '', hr_date: '2026-05-20', ...over });
 
-test('edit Late Login within 2h → times patched, status untouched', async () => {
+test('edit Late Login → ONLY reason patched; date/time/shift/remarks ignored; status untouched', async () => {
   let patch; d365.getByIdOptional = async () => permRow(); d365.update = async (_e, _id, p) => { patch = p; return {}; };
-  await lifecycle.edit({ type: 'late_login', id: 'll1', edits: { expectedTime: '09:00', actualTime: '10:30', reason: 'bus' }, user: OWNER });
-  assert.strictEqual(patch.hr_actualtime, '10:30');
-  assert.strictEqual(patch.hr_expectedtime, '09:00');
+  await lifecycle.edit({ type: 'late_login', id: 'll1', edits: { expectedTime: '09:00', actualTime: '10:30', date: '2026-05-25', remarks: 'r', reason: 'bus' }, user: OWNER });
+  assert.strictEqual(patch.hr_reason, 'bus');
+  assert.ok(!('hr_actualtime' in patch), 'login time is not editable');
+  assert.ok(!('hr_expectedtime' in patch), 'shift reference is not editable');
+  assert.ok(!('hr_date' in patch), 'date is not editable');
+  assert.ok(!('hr_remarks' in patch), 'remarks are not editable');
   assert.ok(!('hr_status' in patch), 'status never touched by an edit');
 });
 
-test('edit Late Login beyond 2h → 400 leave message, nothing written', async () => {
-  let updated = false; d365.getByIdOptional = async () => permRow(); d365.update = async () => { updated = true; return {}; };
-  await assert.rejects(
-    () => lifecycle.edit({ type: 'late_login', id: 'll1', edits: { expectedTime: '09:00', actualTime: '11:30', reason: 'x' }, user: OWNER }),
-    (e) => e.status === 400 && /only up to 2 hours/i.test(e.message),
-  );
-  assert.strictEqual(updated, false, 'over-limit edit never reaches Dataverse');
+test('edit Late Login with an over-limit time is harmless — time ignored, only reason saved', async () => {
+  let patch; d365.getByIdOptional = async () => permRow(); d365.update = async (_e, _id, p) => { patch = p; return {}; };
+  // A client sending a 2h+ time must NOT trigger the permission-window error for Late Login,
+  // because the time is ignored entirely; only the reason is persisted.
+  await lifecycle.edit({ type: 'late_login', id: 'll1', edits: { expectedTime: '09:00', actualTime: '11:30', reason: 'updated reason' }, user: OWNER });
+  assert.strictEqual(patch.hr_reason, 'updated reason');
+  assert.ok(!('hr_actualtime' in patch), 'over-limit time never written');
 });
 
+// ── Early Logout: EDIT still enforces the 2-hour permission window (UNCHANGED) ──
 test('edit Early Logout within 2h early → patched', async () => {
   let patch; d365.getByIdOptional = async () => permRow(); d365.update = async (_e, _id, p) => { patch = p; return {}; };
   await lifecycle.edit({ type: 'early_logout', id: 'll1', edits: { expectedTime: '18:00', actualTime: '16:30', reason: 'leave early' }, user: OWNER });

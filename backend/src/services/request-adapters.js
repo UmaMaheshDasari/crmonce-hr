@@ -122,8 +122,14 @@ function enforcePermissionWindow(requestType, e) {
   if (mins === 0) { const err = new Error(lateLoginSvc.rangeMessage(requestType)); err.status = 400; throw err; }
   if (mins > lateLoginSvc.MAX_PERMISSION_MINUTES) { const err = new Error(lateLoginSvc.LIMIT_MESSAGE); err.status = 400; throw err; }
 }
-const permissionRecordAdapter = (type, label) => ({
+// `opts.reasonOnly` → the employee may edit ONLY the Reason (Late Login, an information-only
+// record: date/time/shift reference are never changed by an edit, enforced here on the server
+// and not merely hidden in the UI). `opts.canDelete:false` → the lifecycle engine refuses a
+// delete for this type (Late Login keeps Edit, loses Delete). Early Logout passes neither, so
+// its full edit (with the 2-hour window check) and its delete behaviour are completely unchanged.
+const permissionRecordAdapter = (type, label, opts = {}) => ({
   type, label, entity: E.lateLogin,
+  canDelete: opts.canDelete,   // undefined (allowed) for Early Logout; false for Late Login
   async get(id) { return d365.getByIdOptional(E.lateLogin, id, { select: 'hr_lateloginid,hr_employeeid,hr_employeename,hr_status,hr_managerstatus,hr_date', optionalSelect: '' }); },
   ownerId: (r) => r.hr_employeeid,
   ownerName: (r) => r.hr_employeename || '',
@@ -137,13 +143,19 @@ const permissionRecordAdapter = (type, label) => ({
   },
   cancelledPatch: () => ({ hr_status: 'cancelled' }),
   resubmitPatch: () => ({ hr_status: 'pending', hr_managerstatus: 'pending', hr_approvedby: '', hr_approveddate: '' }),
-  applyEdits: (e) => { enforcePermissionWindow(type, e); return mapEdits(e, { reason: 'hr_reason', remarks: 'hr_remarks', expectedTime: 'hr_expectedtime', actualTime: 'hr_actualtime', date: 'hr_date' }); },
+  applyEdits: (e) => {
+    // Late Login: Reason is the ONLY editable field. Date, login time, shift reference and
+    // remarks are ignored, so an edit never changes attendance/timing data or the status.
+    if (opts.reasonOnly) return mapEdits(e, { reason: 'hr_reason' });
+    enforcePermissionWindow(type, e);
+    return mapEdits(e, { reason: 'hr_reason', remarks: 'hr_remarks', expectedTime: 'hr_expectedtime', actualTime: 'hr_actualtime', date: 'hr_date' });
+  },
   summary: (r) => `${label} ${String(r.hr_date || '').slice(0, 10)}`,
   managerRecipients: (r) => managerRecipientsFor(r.hr_employeeid),
   hrRecipients,
   employeeContact: (r) => contactFor(r.hr_employeeid),
 });
-registerAdapter(permissionRecordAdapter('late_login', 'Late Login'));
+registerAdapter(permissionRecordAdapter('late_login', 'Late Login', { reasonOnly: true, canDelete: false }));
 registerAdapter(permissionRecordAdapter('early_logout', 'Early Logout'));
 
 // ── 3. Comp Off (text status; balance is a STORED ledger) ─────────────────────
