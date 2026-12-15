@@ -6,9 +6,10 @@
  *   4th → HR warning · 5th → Super Admin final warning · 6th+ → HR/manager escalation — ALWAYS.
  * The 1st–3rd emails are keyed by the EVENT DATE; 4th/5th per month; 6th+ per event count.
  *
- * LATE LOGIN is INFORMATION-ONLY and EXEMPT: notifyPolicyOutcome never fires for it, create()
- * sends only the HR info email (emailLateLoginInfoToHR), and the punch scanner creates a plain
- * 'submitted' record with NO policy notification. NO leave/salary/CL is ever touched.
+ * LATE LOGIN is EXEMPT from the monthly policy (notifyPolicyOutcome never fires for it) but
+ * now requires HR/Admin APPROVAL: create() stores it as manager_pending and sends an
+ * approval-required email; the punch scanner still creates a plain 'submitted' informational
+ * record with NO notification. NO leave/salary/CL is ever touched (no deduction of any kind).
  * d365 / leave engine / notifications stubbed; no network.
  */
 process.env.NODE_ENV = 'test';
@@ -30,6 +31,7 @@ const lateLogin = require('../src/services/late-login.service');
 const EMP = d365.constructor.entities.employee;
 const LATE = d365.constructor.entities.lateLogin;
 const flushUntil = async (fn, tries = 100) => { for (let i = 0; i < tries; i++) { if (fn()) return; await new Promise(r => setImmediate(r)); } };
+const TODAY = new Date().toISOString().slice(0, 10);   // within the backdated window (runnable)
 
 let orig, sent, ledgerWrites, mailed;
 beforeEach(() => {
@@ -161,23 +163,24 @@ test('create() Early Logout → manager_pending + HR approval email (no auto-app
   assert.strictEqual(ledgerWrites, 0);
 });
 
-test('create() Late Login → status submitted, HR info email only, NO policy notification', async () => {
+test('create() Late Login → manager_pending + HR approval-required email, NO policy notification', async () => {
   d365.getByIdOptional = async (entity) => (entity === EMP
     ? { hr_hremployeeid: 'E1', hr_shiftstarttime: '09:00', hr_shiftendtime: '18:00', hr_email: 'emp@crmonce.com', hr_hremployee1: 'Emp' } : {});
   d365.getList = async (entity, opts) => {
     const f = String(opts?.filter || '');
     if (entity === LATE && /hr_date eq/.test(f)) return { data: [] };
     if (entity === LATE && /hr_month eq/.test(f)) return { data: [] };
-    if (entity === EMP) return { data: [{ hr_email: 'hr@crmonce.com' }] };   // hrEmails for the info email
+    if (entity === EMP) return { data: [{ hr_email: 'hr@crmonce.com' }] };   // HR/Admin recipients
     return { data: [] };
   };
   d365.create = async () => ({ hr_lateloginid: 'REC1' });
-  const r = await lateLogin.create({ employeeId: 'E1', employeeName: 'Emp', date: '2026-11-06', actualTime: '09:30', reason: 'r', requestType: 'late_login' });
-  assert.strictEqual(r.record.status, 'submitted');
-  await flushUntil(() => mailed.length >= 1);
-  assert.strictEqual(sent.length, 0, 'NO monthly-policy notification for Late Login');
-  assert.ok(mailed.some(m => m.opts?.meta?.type === 'late_login_info'), 'the HR information email was sent');
-  assert.strictEqual(ledgerWrites, 0);
+  const r = await lateLogin.create({ employeeId: 'E1', employeeName: 'Emp', date: TODAY, actualTime: '09:30', reason: 'r', requestType: 'late_login' });
+  assert.strictEqual(r.record.status, 'manager_pending', 'Late Login now requires HR/Admin approval');
+  await flushUntil(() => sent.length >= 1);
+  assert.strictEqual(sent.length, 1, 'one HR approval-required email');
+  assert.strictEqual(sent[0].type, 'LATE_LOGIN_APPROVAL_REQUIRED', 'approval-required email, not the old info email');
+  assert.ok(!mailed.some(m => m.opts?.meta?.type === 'late_login_info'), 'the old information-only email is NOT sent');
+  assert.strictEqual(ledgerWrites, 0, 'no CL/leave/salary write (no deduction)');
 });
 
 test('recordPunchLateEvent() Late Login → information-only submitted record, NO notification', async () => {
@@ -221,7 +224,7 @@ test('request submitted AFTER a punch auto record exists → rejected 409 (no du
     return { data: [] };
   };
   let created = 0; d365.create = async () => { created++; return { hr_lateloginid: 'REC' }; };
-  await assert.rejects(() => lateLogin.create({ employeeId: 'E1', employeeName: 'Emp', date: '2026-11-06', actualTime: '09:30', reason: 'r', requestType: 'late_login' }), (e) => e.status === 409);
+  await assert.rejects(() => lateLogin.create({ employeeId: 'E1', employeeName: 'Emp', date: TODAY, actualTime: '09:30', reason: 'r', requestType: 'late_login' }), (e) => e.status === 409);
   await new Promise(r => setImmediate(r));
   assert.strictEqual(created, 0, 'the second record is never created');
   assert.strictEqual(sent.length, 0, 'no email for the rejected duplicate');

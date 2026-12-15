@@ -419,34 +419,32 @@ async function emailLeaveRequired(row) {
 }
 
 /**
- * Daily attendance verification for Late Login requests dated TODAY (company TZ).
- * For each of today's records not already finalised: if a valid Check-In exists →
- * mark 'completed'; otherwise → mark 'absent_leave_required' and email the employee to
- * apply Leave (deduped by the ledger). Safe under PM2 (the scheduler runs on one
- * instance) AND idempotent (the ledger + status guard) so a re-run never re-emails.
+ * Daily attendance check for Late Login requests dated TODAY (company TZ).
+ * For each of today's active records: if the employee has NO valid Check-In, email them a
+ * reminder to apply Leave (deduped by the ledger). This is an INFORMATIONAL safety reminder
+ * only — it NEVER changes the request's status. Late Login status is owned entirely by the
+ * HR/Admin approval lifecycle (manager_pending → manager_approved / manager_rejected); the
+ * daily job must not flip it. Safe under PM2 (scheduler runs on one instance) and idempotent
+ * (the ledger) so a re-run never re-emails. Early Logout is not touched by this job.
  */
 async function verifyTodaysAttendance() {
   const ds = today();
   let rows = [];
-  // Only Late Login records are attendance-verified (check-in → completed / absent-leave).
-  // Early Logout is a standalone permission record and is NOT touched by this job.
   try { rows = await list({ from: ds, to: ds, requestType: 'late_login' }); }
   catch (e) { global.logger?.error?.(`[late-login] daily verify read failed: ${e.message}`); return { processed: 0, attended: 0, absent: 0 }; }
 
   let attended = 0, absent = 0;
   for (const r of rows) {
-    if (['cancelled', 'completed', 'absent_leave_required', 'rejected'].includes(r.status)) continue;   // already handled
+    // Withdrawn/denied requests carry no attendance expectation → no reminder.
+    if (['cancelled', 'rejected', 'manager_rejected'].includes(r.status)) continue;
     const present = await hasCheckIn(r.employeeId, ds);
-    try {
-      if (present) { await d365.update(LATE, r.id, { hr_status: 'completed' }); attended++; }
-      else {
-        await d365.update(LATE, r.id, { hr_status: 'absent_leave_required' });
-        await emailLeaveRequired(r);
-        absent++;
-      }
-    } catch (e) { global.logger?.warn?.(`[late-login] daily verify failed for ${r.id}: ${e.message}`); }
+    if (present) { attended++; continue; }   // checked in → nothing to do; status untouched
+    // No check-in → send the "apply Leave" reminder ONLY. Status is intentionally left
+    // unchanged (the approval lifecycle owns it). The ledger dedupes so we email once.
+    try { await emailLeaveRequired(r); absent++; }
+    catch (e) { global.logger?.warn?.(`[late-login] daily reminder failed for ${r.id}: ${e.message}`); }
   }
-  global.logger?.info?.(`[late-login] daily verify ${ds}: ${rows.length} record(s), attended ${attended}, absent ${absent}`);
+  global.logger?.info?.(`[late-login] daily check ${ds}: ${rows.length} record(s), present ${attended}, reminded ${absent}`);
   return { processed: rows.length, attended, absent };
 }
 
@@ -520,7 +518,13 @@ async function create({ employeeId, employeeName, date, expectedTime, actualTime
     // punch is ever inserted/modified and no attendance status changes — this only sets the
     // permission record's own workflow state (+ a CL ledger debit for the 4th+ event).
     let decision = null, warning = '';
-    let finalStatus = 'submitted', finalManagerStatus = '';
+    // Late Login now requires HR/Admin approval → an employee-submitted request starts as
+    // manager_pending (Pending Approval) and is decided via managerDecision (approve/reject).
+    // NO deduction/penalty is ever applied. Early Logout is unchanged (its monthly policy below
+    // owns its status). Auto-detected punch-only late logins are created by recordPunchLateEvent
+    // and intentionally stay 'submitted' (informational — never sent to an approver).
+    let finalStatus = requestType === 'late_login' ? PP.STATUS.MANAGER_PENDING : 'submitted';
+    let finalManagerStatus = requestType === 'late_login' ? 'pending' : '';
     if (policyActive) {
       const priorQualifying = await qualifyingCount(employeeId, month, requestType);
       decision = PP.decide(priorQualifying);
@@ -572,8 +576,14 @@ async function create({ employeeId, employeeName, date, expectedTime, actualTime
       notifyPolicyOutcome({ employeeId, name, label, requestType, date: ds, status: payload.hr_status, decision, requested: true })
         .catch(e => global.logger?.warn?.(`[late-login] policy notify error: ${e.message}`));
     }
+  } else if (!isEarly && payload.hr_status === PP.STATUS.MANAGER_PENDING) {
+    // Late Login requires HR/Admin approval → notify approvers (HR TO + Super Admin CC) that a
+    // request is waiting. No deduction/penalty is ever applied — this is an approval request,
+    // replacing the old information-only HR email.
+    notifyEarlyLogoutApprovalRequired({ employeeId, employeeName: name, requestType, date: ds, actualTime, reason, status: payload.hr_status, createdon: created?.createdon })
+      .catch(e => global.logger?.warn?.(`[late-login] approval-required notify error: ${e.message}`));
   } else if (!isEarly) {
-    // Legacy (pre-effective) Late Login → the existing information-only HR email.
+    // Legacy / informational Late Login (not manager_pending) → the information-only HR email.
     emailLateLoginInfoToHR({ employeeId, employeeName: name, date: ds, expectedTime: shiftStart, actualTime, reason, remarks })
       .catch(e => global.logger?.warn?.(`[late-login] HR info email error: ${e.message}`));
   }
@@ -617,16 +627,17 @@ async function hrManagerEmails() {
 }
 
 /**
- * HR-APPROVAL-REQUIRED notification for an Early Logout that is in `manager_pending` status.
- * TO = configured HR (hr_manager role) addresses, CC = Super Admin role addresses — both
- * resolved by role query, never hardcoded. Idempotent per (employee, date) via the ledger.
- * Best-effort (never throws): the request is already persisted before this runs, so an email
- * failure never affects the stored request/approval state (spec §3 / scenario G).
+ * HR-APPROVAL-REQUIRED notification for a Late Login OR Early Logout in `manager_pending` status.
+ * Copy, subject, link and ledger key are type-aware (see `isLate`). TO = configured HR
+ * (hr_manager role) addresses, CC = Super Admin role addresses — both resolved by role query,
+ * never hardcoded. Idempotent per (employee, date) via the ledger. Best-effort (never throws):
+ * the request is already persisted before this runs, so an email failure never affects the
+ * stored request/approval state (spec §3 / scenario G).
  *
- * NOTE: under the current monthly policy EVERY qualifying Early Logout is auto-approved, so this
- * path is dormant — it fires only for a record whose status is `manager_pending` (e.g. legacy
- * rows). It intentionally does NOT change the auto-approval policy or convert auto-approved
- * requests into HR-approval requests.
+ * Late Login: fired for EVERY employee-submitted request (all start manager_pending; no deduction).
+ * Early Logout: under the current monthly policy qualifying events are auto-approved, so this
+ * path fires only for an early-logout record that is manager_pending (e.g. legacy rows). It does
+ * NOT change the early-logout auto-approval policy.
  */
 async function notifyEarlyLogoutApprovalRequired(record = {}) {
   try {
@@ -653,25 +664,29 @@ async function notifyEarlyLogoutApprovalRequired(record = {}) {
     const cc = mergeCc([admins], { excludeTo: to, from: hrSender() });   // Super Admin in CC (minus any TO overlap)
     if (!to.length) return;                                        // nobody to notify
 
+    // Type-aware copy: Late Login and Early Logout share this approval-required notification.
+    const isLate = (record.requestType || record.hr_requesttype) === 'late_login';
+    const timeLabel = isLate ? 'Requested Login Time' : 'Requested Logout Time';
+    const dateLabel = `${label} Date`;
     const rows = [
       ['Employee', `${esc(empName)} (${esc(empCode)})`],
       ['Department', esc(department)],
-      ['Early Logout Date', esc(prettyDate)],
-      ['Requested Logout Time', esc(logoutTime)],
+      [dateLabel, esc(prettyDate)],
+      [timeLabel, esc(logoutTime)],
       ['Reason', esc(reason)],
       ['Applied On', esc(appliedAt)],
       ['Current Status', esc(status)],
     ].map(([k, v]) => `<tr><td style="padding:4px 12px 4px 0;color:#6b7280;">${k}</td><td style="padding:4px 0;"><b>${v}</b></td></tr>`).join('');
 
     const appBase = (process.env.APP_URL || process.env.FRONTEND_URL || process.env.BASE_URL || 'https://hr.crmonce.com').replace(/\/+$/, '');
-    const approvalLink = `${appBase}/early-logout`;
+    const approvalLink = `${appBase}/${isLate ? 'late-login' : 'early-logout'}`;
     await ledger.sendOnce({
-      employeeId, date, type: 'EARLY_LOGOUT_APPROVAL_REQUIRED', to,
+      employeeId, date, type: isLate ? 'LATE_LOGIN_APPROVAL_REQUIRED' : 'EARLY_LOGOUT_APPROVAL_REQUIRED', to,
       from: hrSender(), cc,
-      subject: `Early Logout Approval Required — ${empName} — ${prettyDate}`,
-      html: `<p>An Early Logout request requires HR approval.</p>`
+      subject: `${label} Approval Required — ${empName} — ${prettyDate}`,
+      html: `<p>A ${label} request requires HR approval.</p>`
         + `<table style="border-collapse:collapse;font-size:14px;margin:8px 0;">${rows}</table>`
-        + `<p><a href="${approvalLink}">Open the Early Logout approvals in CRMONCE HRMS</a> to <b>approve or reject</b> this request. Approval is validated on the server and restricted to authorized HR Managers and Super Admins.</p>`
+        + `<p><a href="${approvalLink}">Open the ${label} approvals in CRMONCE HRMS</a> to <b>approve or reject</b> this request. Approval is validated on the server and restricted to authorized HR Managers and Super Admins.</p>`
         + `<p style="color:#6b7280;font-size:12px;">CRMONCE HRMS · ${label} · ${prettyDate}</p>`,
       entity: 'attendance',
     });
