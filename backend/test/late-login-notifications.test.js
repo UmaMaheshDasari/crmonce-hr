@@ -6,10 +6,12 @@
  *   4th → HR warning · 5th → Super Admin final warning · 6th+ → HR/manager escalation — ALWAYS.
  * The 1st–3rd emails are keyed by the EVENT DATE; 4th/5th per month; 6th+ per event count.
  *
- * LATE LOGIN is EXEMPT from the monthly policy (notifyPolicyOutcome never fires for it) but
- * now requires HR/Admin APPROVAL: create() stores it as manager_pending and sends an
- * approval-required email; the punch scanner still creates a plain 'submitted' informational
- * record with NO notification. NO leave/salary/CL is ever touched (no deduction of any kind).
+ * LATE LOGIN is EXEMPT from the Early-Logout monthly tier (notifyPolicyOutcome never fires for
+ * it). It runs its own auto-approval policy: the 1st–3rd MANUAL request/month → auto_approved
+ * (no email); the 4th+ → manager_pending + approval-required email. The punch scanner's
+ * auto-detected record → manager_pending (source preserved) + the SAME approval-required email,
+ * deduped per (employee, date) so a repeated punch never re-notifies. NO leave/salary/CL is ever
+ * touched (no deduction of any kind).
  * d365 / leave engine / notifications stubbed; no network.
  */
 process.env.NODE_ENV = 'test';
@@ -163,39 +165,78 @@ test('create() Early Logout → manager_pending + HR approval email (no auto-app
   assert.strictEqual(ledgerWrites, 0);
 });
 
-test('create() Late Login → manager_pending + HR approval-required email, NO policy notification', async () => {
+test('create() Late Login 1st manual this month → auto_approved, NO email (approval only)', async () => {
   d365.getByIdOptional = async (entity) => (entity === EMP
     ? { hr_hremployeeid: 'E1', hr_shiftstarttime: '09:00', hr_shiftendtime: '18:00', hr_email: 'emp@crmonce.com', hr_hremployee1: 'Emp' } : {});
   d365.getList = async (entity, opts) => {
     const f = String(opts?.filter || '');
     if (entity === LATE && /hr_date eq/.test(f)) return { data: [] };
-    if (entity === LATE && /hr_month eq/.test(f)) return { data: [] };
-    if (entity === EMP) return { data: [{ hr_email: 'hr@crmonce.com' }] };   // HR/Admin recipients
+    if (entity === LATE && /hr_month eq/.test(f)) return { data: [] };       // 0 prior manual → 1st
+    if (entity === EMP) return { data: [{ hr_email: 'hr@crmonce.com' }] };
     return { data: [] };
   };
   d365.create = async () => ({ hr_lateloginid: 'REC1' });
   const r = await lateLogin.create({ employeeId: 'E1', employeeName: 'Emp', date: TODAY, actualTime: '09:30', reason: 'r', requestType: 'late_login' });
-  assert.strictEqual(r.record.status, 'manager_pending', 'Late Login now requires HR/Admin approval');
-  await flushUntil(() => sent.length >= 1);
-  assert.strictEqual(sent.length, 1, 'one HR approval-required email');
-  assert.strictEqual(sent[0].type, 'LATE_LOGIN_APPROVAL_REQUIRED', 'approval-required email, not the old info email');
-  assert.ok(!mailed.some(m => m.opts?.meta?.type === 'late_login_info'), 'the old information-only email is NOT sent');
+  assert.strictEqual(r.record.status, 'auto_approved', '1st–3rd manual Late Login/month → auto-approved');
+  await flushUntil(() => true);
+  assert.strictEqual(sent.length, 0, 'auto-approved sends NO approval email (nothing to decide)');
+  assert.ok(!mailed.some(m => m.opts?.meta?.type === 'late_login_info'), 'no information-only email either');
   assert.strictEqual(ledgerWrites, 0, 'no CL/leave/salary write (no deduction)');
 });
 
-test('recordPunchLateEvent() Late Login → information-only submitted record, NO notification', async () => {
+test('create() Late Login 4th manual this month → manager_pending + HR approval-required email', async () => {
+  d365.getByIdOptional = async (entity) => (entity === EMP
+    ? { hr_hremployeeid: 'E1', hr_shiftstarttime: '09:00', hr_shiftendtime: '18:00', hr_email: 'emp@crmonce.com', hr_hremployee1: 'Emp' } : {});
+  d365.getList = async (entity, opts) => {
+    const f = String(opts?.filter || '');
+    if (entity === LATE && /hr_date eq/.test(f)) return { data: [] };        // no duplicate today
+    // 3 prior MANUAL qualifying requests this month (no AUTO marker) → this is the 4th.
+    if (entity === LATE && /hr_month eq/.test(f)) return { data: [{ hr_status: 'auto_approved' }, { hr_status: 'auto_approved' }, { hr_status: 'manager_approved' }] };
+    if (entity === EMP) return { data: [{ hr_email: 'hr@crmonce.com' }] };
+    return { data: [] };
+  };
+  d365.create = async () => ({ hr_lateloginid: 'REC4' });
+  const r = await lateLogin.create({ employeeId: 'E1', employeeName: 'Emp', date: TODAY, actualTime: '09:30', reason: 'r', requestType: 'late_login' });
+  assert.strictEqual(r.record.status, 'manager_pending', '4th+ manual → HR/Admin approval');
+  await flushUntil(() => sent.length >= 1);
+  assert.strictEqual(sent.length, 1, 'one HR approval-required email');
+  assert.strictEqual(sent[0].type, 'LATE_LOGIN_APPROVAL_REQUIRED');
+  assert.strictEqual(ledgerWrites, 0, 'no CL/leave/salary write (no deduction)');
+});
+
+test('recordPunchLateEvent() auto-detected Late Login → manager_pending + HR approval email, source preserved', async () => {
   d365.getList = async (entity, opts) => {
     const f = String(opts?.filter || '');
     if (entity === LATE && /hr_date eq/.test(f)) return { data: [] };       // existingLateFor → none
     if (entity === EMP) return { data: [{ hr_email: 'hr@crmonce.com' }] };
     return { data: [] };
   };
-  d365.create = async () => ({ hr_lateloginid: 'AUTO1' });
-  const r = await lateLogin.recordPunchLateEvent({ employeeId: 'E1', employeeName: 'Emp', date: '2026-11-06', firstPunch: '09:30', shiftStart: '09:00' });
-  assert.strictEqual(r.status, 'submitted', 'auto-detected Late Login is information-only');
+  let payload = null;
+  d365.create = async (_e, p) => { payload = p; return { hr_lateloginid: 'AUTO1' }; };
+  const r = await lateLogin.recordPunchLateEvent({ employeeId: 'E1', employeeName: 'Emp', date: TODAY, firstPunch: '09:30', shiftStart: '09:00' });
+  assert.strictEqual(r.status, 'manager_pending', 'auto-detected routes to HR/Admin approval');
+  assert.strictEqual(payload.hr_managerstatus, 'pending');
+  assert.strictEqual(payload.hr_createdby, lateLogin.AUTO_CREATED_BY, 'system source preserved (never looks manual)');
+  await flushUntil(() => sent.length >= 1);
+  assert.strictEqual(sent.length, 1, 'the SAME approval-required email as a manual 4th+ request');
+  assert.strictEqual(sent[0].type, 'LATE_LOGIN_APPROVAL_REQUIRED');
+  assert.strictEqual(ledgerWrites, 0, 'no CL/leave/salary (no deduction)');
+});
+
+test('recordPunchLateEvent() duplicate punch (record already exists) → NO new record, NO duplicate email', async () => {
+  d365.getList = async (entity, opts) => {
+    const f = String(opts?.filter || '');
+    // A record already exists for this employee+date → existingLateFor returns it.
+    if (entity === LATE && /hr_date eq/.test(f)) return { data: [{ hr_lateloginid: 'AUTO1', hr_status: 'manager_pending' }] };
+    if (entity === EMP) return { data: [{ hr_email: 'hr@crmonce.com' }] };
+    return { data: [] };
+  };
+  let creates = 0; d365.create = async () => { creates++; return { hr_lateloginid: 'X' }; };
+  const r = await lateLogin.recordPunchLateEvent({ employeeId: 'E1', employeeName: 'Emp', date: TODAY, firstPunch: '09:30', shiftStart: '09:00' });
+  assert.strictEqual(r.skipped, 'exists', 'no second record for the same punch event');
+  assert.strictEqual(creates, 0);
   await new Promise(res => setImmediate(res));
-  assert.strictEqual(sent.length, 0, 'no monthly-policy notification for an auto-detected Late Login');
-  assert.strictEqual(ledgerWrites, 0);
+  assert.strictEqual(sent.length, 0, 'a duplicate punch never re-sends the approval email');
 });
 
 // ── §2: ambiguous / failed permission lookup must NOT produce a record ────────

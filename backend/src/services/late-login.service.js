@@ -127,6 +127,22 @@ async function qualifyingCount(employeeId, month, requestType) {
   } catch { return 0; }
 }
 
+/** QUALIFYING MANUAL (employee-entered) events this month for a type — drives the Late Login
+ *  monthly auto-approval allowance. Auto-detected punch records (hr_createdby === AUTO_CREATED_BY)
+ *  are EXCLUDED so they never consume the employee's allowance. Source is read from the trusted
+ *  server-set hr_createdby, never from the reason text. */
+async function qualifyingManualCount(employeeId, month, requestType) {
+  try {
+    const tc = typeClause(requestType);
+    const typeFilter = tc ? ` and ${tc}` : '';
+    const { data } = await d365.getList(LATE, {
+      select: 'hr_lateloginid,hr_status,hr_createdby',
+      filter: `hr_employeeid eq '${esc(employeeId)}' and hr_month eq '${esc(month)}'${typeFilter}`, top: 200,
+    });
+    return (data || []).filter(r => PP.isQualifying(r.hr_status) && String(r.hr_createdby || '') !== AUTO_CREATED_BY).length;
+  } catch { return 0; }
+}
+
 /** Monthly usage snapshot for the UI/policy route: qualifying count + remaining auto permissions. */
 async function monthlyUsage(employeeId, month, requestType) {
   const used = await qualifyingCount(employeeId, month, requestType);
@@ -457,6 +473,19 @@ async function create({ employeeId, employeeName, date, expectedTime, actualTime
   const ds = String(date || '').slice(0, 10);
   const label = REQ_LABEL[requestType] || 'Late Login';
   const isEarly = requestType === 'early_logout';
+  const isLate = requestType === 'late_login';
+  // REASON SOURCE (trusted, server-side): manual submissions arrive through the authenticated
+  // route, which sets `createdBy` to the signed-in user; auto-detected punch records are created
+  // by recordPunchLateEvent with createdBy === AUTO_CREATED_BY. We derive the source from this
+  // server-set value, NEVER from the reason text, and the client cannot set it. If createdBy ever
+  // equals the system marker here, the request is treated as system-generated (never granted a
+  // manual auto-approval) — the safe/strict failure mode.
+  const isAutoSource = String(createdBy || '') === AUTO_CREATED_BY;
+  // MANUAL Late Login reason validation (backend-enforced — the service is authoritative, not
+  // just the route/UI): a genuine, non-empty, employee-entered reason is required.
+  if (isLate && !isAutoSource && !String(reason || '').trim()) {
+    const e = new Error('Please enter a reason for your Late Login request.'); e.status = 400; throw e;
+  }
   const p = await policy();
   const t = today();
   // Future / backdated validation (spec §3/§4).
@@ -518,13 +547,25 @@ async function create({ employeeId, employeeName, date, expectedTime, actualTime
     // punch is ever inserted/modified and no attendance status changes — this only sets the
     // permission record's own workflow state (+ a CL ledger debit for the 4th+ event).
     let decision = null, warning = '';
-    // Late Login now requires HR/Admin approval → an employee-submitted request starts as
-    // manager_pending (Pending Approval) and is decided via managerDecision (approve/reject).
-    // NO deduction/penalty is ever applied. Early Logout is unchanged (its monthly policy below
-    // owns its status). Auto-detected punch-only late logins are created by recordPunchLateEvent
-    // and intentionally stay 'submitted' (informational — never sent to an approver).
-    let finalStatus = requestType === 'late_login' ? PP.STATUS.MANAGER_PENDING : 'submitted';
-    let finalManagerStatus = requestType === 'late_login' ? 'pending' : '';
+    let finalStatus = 'submitted', finalManagerStatus = '';
+    if (isLate) {
+      // LATE LOGIN monthly auto-approval policy (NO deduction of any kind — approval only):
+      //   • Auto-detected / system-generated (isAutoSource) → manager_pending, and NEVER counted
+      //     toward the manual allowance. Source (hr_createdby) is preserved.
+      //   • Manual, employee-entered reason → the 1st–3rd qualifying MANUAL requests this month
+      //     are auto_approved; the 4th onward → manager_pending (HR/Admin approval).
+      if (isAutoSource) {
+        finalStatus = PP.STATUS.MANAGER_PENDING; finalManagerStatus = 'pending';
+      } else {
+        const priorManual = await qualifyingManualCount(employeeId, month, requestType);
+        decision = PP.decideLateLogin(priorManual);
+        finalStatus = decision.outcome;
+        finalManagerStatus = finalStatus === PP.STATUS.MANAGER_PENDING ? 'pending' : '';
+        warning = finalStatus === PP.STATUS.MANAGER_PENDING
+          ? `You have used your ${PP.POLICY.lateLoginAutoApprovals} auto-approved Late Logins this month — this request is pending HR approval.`
+          : '';
+      }
+    }
     if (policyActive) {
       const priorQualifying = await qualifyingCount(employeeId, month, requestType);
       decision = PP.decide(priorQualifying);
@@ -576,17 +617,14 @@ async function create({ employeeId, employeeName, date, expectedTime, actualTime
       notifyPolicyOutcome({ employeeId, name, label, requestType, date: ds, status: payload.hr_status, decision, requested: true })
         .catch(e => global.logger?.warn?.(`[late-login] policy notify error: ${e.message}`));
     }
-  } else if (!isEarly && payload.hr_status === PP.STATUS.MANAGER_PENDING) {
-    // Late Login requires HR/Admin approval → notify approvers (HR TO + Super Admin CC) that a
-    // request is waiting. No deduction/penalty is ever applied — this is an approval request,
-    // replacing the old information-only HR email.
+  } else if (isLate && payload.hr_status === PP.STATUS.MANAGER_PENDING) {
+    // Late Login that needs a decision (manual 4th+ this month, OR a system/auto-detected record)
+    // → notify approvers (HR TO + Super Admin CC). No deduction/penalty is ever applied.
     notifyEarlyLogoutApprovalRequired({ employeeId, employeeName: name, requestType, date: ds, actualTime, reason, status: payload.hr_status, createdon: created?.createdon })
       .catch(e => global.logger?.warn?.(`[late-login] approval-required notify error: ${e.message}`));
-  } else if (!isEarly) {
-    // Legacy / informational Late Login (not manager_pending) → the information-only HR email.
-    emailLateLoginInfoToHR({ employeeId, employeeName: name, date: ds, expectedTime: shiftStart, actualTime, reason, remarks })
-      .catch(e => global.logger?.warn?.(`[late-login] HR info email error: ${e.message}`));
   }
+  // An auto_approved Late Login (manual 1st–3rd) is approval-only: no HR approval email is sent
+  // (there is nothing to decide); the employee simply receives the success response.
 
   return { record: shape({ ...payload, hr_lateloginid: created.hr_lateloginid }), warning };
 }
@@ -911,11 +949,13 @@ async function existingLateFor(employeeId, date, requestType = 'late_login', { s
 }
 
 /**
- * Record a PUNCH-ONLY qualifying Late Login event (no permission request was submitted) and
- * apply the monthly tier: 1st/2nd auto_approved · 3rd manager_pending · 4th+ 0.5 CL debit or
- * hr_review. Creates an auto-tagged hr_lateLogin record (the auditable event identity) and
- * NEVER touches attendance punches. The CL debit is event-keyed (employee+date), so it can
- * never double with the request path. Returns { recordId, status, decision }.
+ * Record a PUNCH-ONLY Late Login event (no permission request was submitted). It is routed to
+ * manager_pending (HR/Admin decide) with hr_createdby = AUTO_CREATED_BY so the system source is
+ * preserved — it is NEVER counted toward the employee's monthly manual auto-approval allowance.
+ * Creates an auto-tagged hr_lateLogin record (the auditable event identity) and NEVER touches
+ * attendance punches or the leave/CL/salary ledger (no deduction of any kind). The dedupe guard
+ * (existingLateFor) shares the request path's key, so a punch event and a manual request for the
+ * same (employee, date) can never both create a record. Returns { recordId, status }.
  */
 async function recordPunchLateEvent({ employeeId, employeeName, date, firstPunch, shiftStart, createdBy }) {
   const ds = String(date).slice(0, 10);
@@ -937,16 +977,17 @@ async function recordPunchLateEvent({ employeeId, employeeName, date, firstPunch
     const already = await existingLateFor(employeeId, ds, requestType, { strict: true });
     if (already) return { recordId: already.hr_lateloginid, status: already.hr_status, skipped: 'exists' };
 
-    // Late Login is INFORMATION-ONLY (exempt from the monthly permission policy): the
-    // auto-detected record is stored as 'submitted' with NO monthly counting, NO policy
-    // decision, and NO escalation notification. No CL/leave/salary is ever written.
-    const status = 'submitted';
+    // Auto-detected / system-generated Late Login: routed to manager_pending (HR/Admin decide),
+    // with the source preserved in hr_createdby = AUTO_CREATED_BY so it is NEVER mistaken for a
+    // manual request and NEVER consumes the employee's monthly auto-approval allowance. No monthly
+    // counting, no CL/leave/salary — never a deduction.
+    const status = PP.STATUS.MANAGER_PENDING;
     let payload = {
       hr_name: `${name || employeeId} · Late Login (auto) · ${ds}`.slice(0, 250),
       hr_employeeid: String(employeeId), hr_employeename: name, hr_date: ds, hr_month: month,
       hr_expectedtime: String(shiftStart || ''), hr_actualtime: String(firstPunch || ''),
       hr_reason: 'Auto-detected late punch-in (no permission request)', hr_remarks: `Punch-in ${firstPunch || ''}`,
-      hr_status: status, hr_managerstatus: '',
+      hr_status: status, hr_managerstatus: 'pending',
       hr_createdby: AUTO_CREATED_BY, hr_requesttype: requestType, hr_ip: '',
     };
     let created;
@@ -955,6 +996,13 @@ async function recordPunchLateEvent({ employeeId, employeeName, date, firstPunch
       catch (err) { if (d365._isMissingProperty?.(err)) { const prop = d365._missingPropertyName?.(err); if (prop && payload[prop] !== undefined) { delete payload[prop]; continue; } } throw err; }
     }
     audit({ category: 'Attendance', type: 'latelogin_auto_detected', title: 'Late Login auto-detected', name, meta: { date: ds, status } });
+    // Notify HR/Admin that this auto-detected record needs a decision — the SAME approval-required
+    // email manual 4th+ requests send. Best-effort (never blocks the record). It is reached ONLY
+    // when a NEW record is created (a duplicate punch returns `skipped: 'exists'` above), and
+    // notifyEarlyLogoutApprovalRequired dedupes via the ledger per (employee, date, type), so a
+    // repeated event can never produce a duplicate email.
+    notifyEarlyLogoutApprovalRequired({ employeeId, employeeName: name, requestType, date: ds, actualTime: firstPunch, reason: payload.hr_reason, status, createdon: created?.createdon })
+      .catch(e => global.logger?.warn?.(`[late-login] auto approval-required notify error: ${e.message}`));
     return { recordId: created.hr_lateloginid, status };
   });
 }

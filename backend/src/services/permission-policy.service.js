@@ -33,6 +33,11 @@ const POLICY = {
   hrWarningAt: 4,
   finalWarningAt: 5,
   escalationFrom: 6,
+  // LATE LOGIN monthly auto-approval allowance: the first N MANUAL (employee-entered) requests
+  // each calendar month are auto_approved; the (N+1)th onward require HR/Admin approval
+  // (manager_pending). NO deduction of any kind is ever applied — auto-approved means approval
+  // only. Auto-detected punch records never consume this allowance (see decideLateLogin caller).
+  lateLoginAutoApprovals: Number(process.env.LATE_LOGIN_AUTO_APPROVALS) || 3,
   // NOTE: no CL/salary deduction is ever applied by this policy. The clPerEvent/managerApproval
   // tiers were REMOVED; the ledger helpers below remain only to DETECT & report legacy penalties.
   clPerEvent: 0.5,   // retained solely so legacy-penalty detection/reporting keeps its unit
@@ -76,6 +81,20 @@ function decide(priorQualifying) {
   const n = (Number(priorQualifying) || 0) + 1;
   const outcome = POLICY.requireApproval ? STATUS.MANAGER_PENDING : STATUS.AUTO_APPROVED;
   return { n, outcome, stage: stageFor(n) };
+}
+
+/**
+ * Late Login outcome for the Nth MANUAL qualifying request this month (PURE; no deduction ever).
+ * `priorManualQualifying` = how many MANUAL (employee-entered) qualifying Late Login requests the
+ * employee already has this month (0-based); N = that + 1. The first `lateLoginAutoApprovals`
+ * (default 3) → auto_approved; the rest → manager_pending (HR/Admin approval). Auto-detected
+ * punch records are NOT manual and must never be passed here — they route to manager_pending
+ * directly and never consume this allowance. Returns { n, outcome }.
+ */
+function decideLateLogin(priorManualQualifying) {
+  const n = (Number(priorManualQualifying) || 0) + 1;
+  const outcome = n <= POLICY.lateLoginAutoApprovals ? STATUS.AUTO_APPROVED : STATUS.MANAGER_PENDING;
+  return { n, outcome };
 }
 
 // Stable idempotency key for an event's CL debit — ONE debit per (type, employee, DATE) ever,
@@ -172,4 +191,4 @@ async function reverseCasualHalfDay({ employeeId, employeeName, date, requestTyp
   return { reversed: true, already: true };
 }
 
-module.exports = { POLICY, STATUS, isQualifying, effectiveFor, decide, stageFor, reconcileEventCL, debitCasualHalfDay, reverseCasualHalfDay, clReason, clReversalReason, clReconPrefix, isEventCLRow };
+module.exports = { POLICY, STATUS, isQualifying, effectiveFor, decide, decideLateLogin, stageFor, reconcileEventCL, debitCasualHalfDay, reverseCasualHalfDay, clReason, clReversalReason, clReconPrefix, isEventCLRow };
