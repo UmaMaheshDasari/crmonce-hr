@@ -16,7 +16,7 @@ import toast from 'react-hot-toast';
 const CFG = {
   late_login: {
     title: 'Late Login',
-    lead: 'Record a late login.',
+    lead: 'Record a late login — informational only (no approval, no deduction).',
     raise: 'Raise Late Login', request: 'Request Late Login', modalNew: 'Late Login Request', modalEdit: 'Edit Late Login',
     shiftLabel: 'Shift Start Time', timeLabel: 'Late Login Time', diffLabel: 'Late By',
     colShift: 'Shift Start', colTime: 'Late Login',
@@ -81,6 +81,9 @@ const todayStr = new Date().toISOString().slice(0, 10);
 function SubmitModal({ requestType, cfg, isHR, employees, policy, editRecord, onClose }) {
   const qc = useQueryClient();
   const isEdit = !!editRecord;
+  // Late Login edit is REASON-ONLY: date/time/remarks are locked and never sent (the backend
+  // enforces the same). Early Logout keeps its full edit. New requests are unaffected.
+  const reasonOnly = isEdit && requestType === 'late_login';
   const [f, setF] = useState(isEdit
     ? { employeeId: editRecord.employeeId || '', date: String(editRecord.date || '').slice(0, 10), actualTime: editRecord.actualTime || '', reason: editRecord.reason || '', remarks: editRecord.remarks || '' }
     : { employeeId: '', date: todayStr, actualTime: '', reason: '', remarks: '' });
@@ -129,7 +132,9 @@ function SubmitModal({ requestType, cfg, isHR, employees, policy, editRecord, on
 
   const mut = useMutation({
     mutationFn: () => (isEdit
-      ? requestLifecycleApi.edit(requestType, editRecord.id, { date: f.date, actualTime: f.actualTime, reason: f.reason, remarks: f.remarks, expectedTime: shiftTime })
+      ? requestLifecycleApi.edit(requestType, editRecord.id, reasonOnly
+          ? { reason: f.reason }                                   // Late Login: reason is the only editable field
+          : { date: f.date, actualTime: f.actualTime, reason: f.reason, remarks: f.remarks, expectedTime: shiftTime })
       : lateLoginApi.create({ ...f, expectedTime: shiftTime, requestType })),
     onSuccess: (res) => {
       const warning = res?.data?.warning;
@@ -140,7 +145,9 @@ function SubmitModal({ requestType, cfg, isHR, employees, policy, editRecord, on
     },
     onError: (e) => toast.error(e.response?.data?.error || (isEdit ? 'Failed to update' : 'Failed to submit')),
   });
-  const invalid = (isHR && !isEdit && !f.employeeId) || !f.date || !shiftTime || !f.actualTime || !f.reason.trim() || !!timeError;
+  const invalid = reasonOnly
+    ? !f.reason.trim()   // Late Login edit: only the reason is validated/sent
+    : ((isHR && !isEdit && !f.employeeId) || !f.date || !shiftTime || !f.actualTime || !f.reason.trim() || !!timeError);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4 overflow-y-auto">
@@ -157,6 +164,8 @@ function SubmitModal({ requestType, cfg, isHR, employees, policy, editRecord, on
                 <p>Every Early Logout request requires <b>HR / Admin approval</b>. No leave or salary is deducted.</p>
                 {policy?.usage && <p className="font-semibold text-gray-700">This month: {policy.usage.used} Early Logout {policy.usage.used === 1 ? 'request' : 'requests'} submitted.</p>}
               </>
+            ) : reasonOnly ? (
+              <p>You can edit <b>only the reason</b>. Date, time and other details are locked and editing the reason won’t change the record’s status.</p>
             ) : (
               <p>Max <b>2 hours</b> per request; for longer, please apply for Leave.</p>
             )}
@@ -169,7 +178,7 @@ function SubmitModal({ requestType, cfg, isHR, employees, policy, editRecord, on
               </select></div>
           )}
           <div><label className="block text-xs font-semibold text-gray-600 mb-1">Date <span className="text-red-500">*</span></label>
-            <input type="date" min={minDate} max={maxDate} className={inp} value={f.date} onChange={e => setF(p => ({ ...p, date: e.target.value }))} /></div>
+            <input type="date" min={minDate} max={maxDate} disabled={reasonOnly} className={`${inp} ${reasonOnly ? 'bg-gray-100 text-gray-500 cursor-not-allowed' : ''}`} value={f.date} onChange={e => setF(p => ({ ...p, date: e.target.value }))} /></div>
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="flex items-center justify-between text-xs font-semibold text-gray-600 mb-1">
@@ -188,7 +197,8 @@ function SubmitModal({ requestType, cfg, isHR, employees, policy, editRecord, on
               </label>
               <input
                 type="time"
-                className={`${inp} ${timeError ? 'border-red-300 ring-2 ring-red-500/20' : ''}`}
+                disabled={reasonOnly}
+                className={`${inp} ${timeError ? 'border-red-300 ring-2 ring-red-500/20' : ''} ${reasonOnly ? 'bg-gray-100 text-gray-500 cursor-not-allowed' : ''}`}
                 value={f.actualTime}
                 onChange={e => setF(p => ({ ...p, actualTime: e.target.value }))}
               />
@@ -211,7 +221,7 @@ function SubmitModal({ requestType, cfg, isHR, employees, policy, editRecord, on
           <div><label className="block text-xs font-semibold text-gray-600 mb-1">Reason <span className="text-red-500">*</span></label>
             <input className={inp} value={f.reason} onChange={e => setF(p => ({ ...p, reason: e.target.value }))} placeholder={cfg.timePlaceholder} /></div>
           <div><label className="block text-xs font-semibold text-gray-600 mb-1">Remarks (optional)</label>
-            <input className={inp} value={f.remarks} onChange={e => setF(p => ({ ...p, remarks: e.target.value }))} /></div>
+            <input className={`${inp} ${reasonOnly ? 'bg-gray-100 text-gray-500 cursor-not-allowed' : ''}`} disabled={reasonOnly} value={f.remarks} onChange={e => setF(p => ({ ...p, remarks: e.target.value }))} /></div>
         </div>
         <div className="flex justify-end gap-3 px-6 py-4 border-t border-gray-100">
           <button onClick={onClose} className="px-4 py-2 text-sm text-gray-600">Cancel</button>
@@ -303,9 +313,20 @@ export default function LateLoginPage({ requestType = 'late_login' } = {}) {
         </select>
         <select value={statusF} onChange={e => setStatusF(e.target.value)} className="h-10 px-3 bg-white border border-gray-200 rounded-lg text-sm">
           <option value="">All Status</option>
-          <option value="auto_approved">Auto-approved</option><option value="manager_pending">Pending Approval</option><option value="manager_approved">Approved</option>
-          <option value="cl_deducted">CL Deducted</option><option value="hr_review">HR Review</option><option value="manager_rejected">Rejected</option>
-          <option value="submitted">Submitted</option><option value="completed">Completed</option><option value="absent_leave_required">Absent - Leave Required</option><option value="cancelled">Cancelled</option>
+          {requestType === 'late_login' ? (
+            // Late Login is information-only — show ONLY the statuses it can actually have.
+            // (No Auto-approved / CL Deducted / manager-approval statuses — those are Early Logout.)
+            <>
+              <option value="submitted">Submitted</option><option value="completed">Completed</option>
+              <option value="absent_leave_required">Absent - Leave Required</option><option value="cancelled">Cancelled</option>
+            </>
+          ) : (
+            <>
+              <option value="auto_approved">Auto-approved</option><option value="manager_pending">Pending Approval</option><option value="manager_approved">Approved</option>
+              <option value="cl_deducted">CL Deducted</option><option value="hr_review">HR Review</option><option value="manager_rejected">Rejected</option>
+              <option value="submitted">Submitted</option><option value="completed">Completed</option><option value="absent_leave_required">Absent - Leave Required</option><option value="cancelled">Cancelled</option>
+            </>
+          )}
         </select>
         {hr && (
           <select value={deptF} onChange={e => setDeptF(e.target.value)} className="h-10 px-3 bg-white border border-gray-200 rounded-lg text-sm">
@@ -374,7 +395,8 @@ export default function LateLoginPage({ requestType = 'late_login' } = {}) {
                           type={requestType} id={r.id} status={canon(r)}
                           caps={{
                             canEdit: ['submitted', 'pending'].includes(r.status),
-                            canDelete: ['submitted', 'pending'].includes(r.status),
+                            // Late Login: Delete is removed (Edit-only). Early Logout keeps Delete.
+                            canDelete: requestType !== 'late_login' && ['submitted', 'pending'].includes(r.status),
                             canResubmit: false, canCancel: false,
                           }}
                           onEdit={() => setEditRec(r)}
