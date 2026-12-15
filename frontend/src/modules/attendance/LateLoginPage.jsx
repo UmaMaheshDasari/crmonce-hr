@@ -274,7 +274,7 @@ export default function LateLoginPage({ requestType = 'late_login' } = {}) {
     submitted: rows.filter(r => r.status === 'submitted').length,
     completed: rows.filter(r => r.status === 'completed').length,
     pending: rows.filter(r => r.status === 'manager_pending').length,
-    approved: rows.filter(r => r.status === 'manager_approved').length,
+    approved: rows.filter(r => r.status === 'manager_approved' || r.status === 'auto_approved').length,
   }), [rows]);
   // Late Login now flows through HR/Admin approval → surface Pending/Approved instead of the
   // legacy Submitted/Completed counters. Early Logout keeps its existing summary.
@@ -321,10 +321,11 @@ export default function LateLoginPage({ requestType = 'late_login' } = {}) {
         <select value={statusF} onChange={e => setStatusF(e.target.value)} className="h-10 px-3 bg-white border border-gray-200 rounded-lg text-sm">
           <option value="">All Status</option>
           {requestType === 'late_login' ? (
-            // Late Login goes through HR/Admin approval (no deduction). Show the approval
-            // statuses first, then the informational/legacy ones (auto punch-only = Submitted).
+            // Late Login goes through the monthly auto-approval policy (no deduction): the first
+            // 3 manual requests/month are Auto-approved, the 4th+ and auto-detected ones need HR
+            // approval. Show those first, then informational/legacy statuses.
             <>
-              <option value="manager_pending">Pending Approval</option><option value="manager_approved">Approved</option><option value="manager_rejected">Rejected</option>
+              <option value="auto_approved">Auto-approved</option><option value="manager_pending">Pending Approval</option><option value="manager_approved">Approved</option><option value="manager_rejected">Rejected</option>
               <option value="submitted">Submitted</option><option value="completed">Completed</option>
               <option value="absent_leave_required">Absent - Leave Required</option><option value="cancelled">Cancelled</option>
             </>

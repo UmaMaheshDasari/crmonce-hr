@@ -1,7 +1,8 @@
 /**
- * Late Login (manual request) — an HR/Admin APPROVAL workflow (NO deduction of any kind).
- *   • Submission → created as 'manager_pending' (Pending Approval) and an approval-required
- *     email is sent to HR/Admin. A decision (approve/reject) is made via managerDecision.
+ * Late Login (manual request) — monthly auto-approval policy (NO deduction of any kind).
+ *   • Submission → 1st–3rd MANUAL request this month = auto_approved; 4th+ = manager_pending
+ *     (approval-required email to HR/Admin, decided via managerDecision). Auto-detected punch
+ *     records always → manager_pending and never consume the manual allowance.
  *   • Daily job → an INFORMATIONAL reminder only: if the employee has no check-in, email them
  *     to apply Leave (deduped by ledger). It NEVER changes the request's status.
  *
@@ -105,7 +106,7 @@ test('duplicate: an existing active Late Login for the same employee+date is rej
 test('different employee, same date → allowed (duplicate guard is per employee)', async () => {
   const created = stubCreate({ existingForDate: false });   // no record for THIS employee
   const r = await lateLogin.create({ employeeId: 'E2', employeeName: 'Other', date: TODAY, expectedTime: '16:30', actualTime: '18:30', reason: 'x' });
-  assert.strictEqual(r.record.status, 'manager_pending');   // Late Login now requires HR/Admin approval
+  assert.strictEqual(r.record.status, 'auto_approved');   // 1st manual Late Login this month → auto-approved
   assert.strictEqual(created.length, 1);
 });
 
@@ -123,12 +124,12 @@ test('Late Login BEFORE shift start → 400 "must be later than Shift Start Time
   );
 });
 
-test('Late Login AFTER shift start → allowed; status=manager_pending; shift start is server-resolved', async () => {
+test('Late Login AFTER shift start → allowed; status=auto_approved (1st/month); shift start is server-resolved', async () => {
   const created = stubCreate({ shiftStart: '16:30' });
   const r = await lateLogin.create({ employeeId: 'E1', employeeName: 'V', date: TODAY, expectedTime: 'ignored', actualTime: '18:30', reason: 'x' });
-  assert.strictEqual(r.record.status, 'manager_pending');   // HR/Admin approval required
+  assert.strictEqual(r.record.status, 'auto_approved');   // 1st manual this month → auto-approved
   assert.strictEqual(created[0].hr_expectedtime, '16:30', 'shift start comes from the shift config, not the client');
-  assert.strictEqual(created[0].hr_managerstatus, 'pending', 'awaiting HR/Admin decision');
+  assert.strictEqual(created[0].hr_managerstatus, '', 'auto-approved → no pending decision');
 });
 
 test('AM/PM preserved: a 11:30 PM late login is stored as 23:30 (not 11:30)', async () => {
@@ -141,7 +142,7 @@ test('AM/PM preserved: a 11:30 PM late login is stored as 23:30 (not 11:30)', as
 test('Late Login 30 min late → allowed', async () => {
   const created = stubCreate({ shiftStart: '09:00' });
   const r = await lateLogin.create({ employeeId: 'E1', employeeName: 'V', date: TODAY, actualTime: '09:30', reason: 'bus' });
-  assert.strictEqual(r.record.status, 'manager_pending');   // HR/Admin approval required
+  assert.strictEqual(r.record.status, 'auto_approved');   // 1st manual this month → auto-approved
   assert.strictEqual(created.length, 1);
 });
 

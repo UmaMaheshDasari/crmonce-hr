@@ -139,10 +139,10 @@ export default function AdminDashboard() {
   const d = data?.data;
   const k = d?.kpis, a = d?.actions, t = d?.today, lv = d?.leave;
 
-  // Org-wide Late Login PENDING APPROVALS — Late Login now routes through HR/Admin approval
-  // (no deduction). The card shows the count of requests awaiting a decision (manager_pending),
-  // matching the Early Logout card, and links to the Late Login page to approve/reject.
-  // (Auto-detected punch-only late logins stay 'submitted'/informational and are NOT counted.)
+  // Org-wide Late Login PENDING APPROVALS — Late Login runs a monthly auto-approval policy
+  // (no deduction): the first 3 manual requests/month are auto-approved; the 4th+ and all
+  // auto-detected punch records require HR/Admin approval (manager_pending). The card counts
+  // those awaiting a decision, matching the Early Logout card, and links out to approve/reject.
   const llQ = useQuery({ queryKey: ['pending', 'late-login'], queryFn: () => lateLoginApi.list({ requestType: 'late_login', status: 'manager_pending' }).then(r => r.data?.data || []), refetchInterval: 60000, refetchOnWindowFocus: true, retry: 1 });
 
   // ── Pending Approvals — reuse the SAME list APIs the approval pages use. The
