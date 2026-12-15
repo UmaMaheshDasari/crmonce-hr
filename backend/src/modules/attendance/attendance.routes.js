@@ -49,6 +49,9 @@ router.get('/', requireAnyPermission('attendance.view'), async (req, res, next) 
   try {
     const { employeeId, from, to, status, source, department, late, missingPunch, month, year, page = 1, limit = 30 } = req.query;
     const filters = [];
+    // Portal shows ACTIVE records only — an attendance record deactivated in CRM (Dataverse
+    // statecode Inactive = 1) must never appear in the portal list.
+    filters.push('statecode eq 0');
 
     // Derive from/to from month/year when an explicit range wasn't passed (HR filters).
     let f = from, t = to;

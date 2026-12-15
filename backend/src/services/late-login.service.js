@@ -78,6 +78,9 @@ const typeClause = (requestType) => {
 
 async function list({ employeeId, month, status, requestType, from, to } = {}) {
   const filters = [];
+  // Portal shows ACTIVE records only — a record deactivated in CRM (Dataverse statecode
+  // Inactive = 1) must never appear in the Late Login / Early Logout lists.
+  filters.push('statecode eq 0');
   if (employeeId) filters.push(`hr_employeeid eq '${esc(employeeId)}'`);
   if (month) filters.push(`hr_month eq '${esc(month)}'`);
   if (status) filters.push(`hr_status eq '${esc(status)}'`);
