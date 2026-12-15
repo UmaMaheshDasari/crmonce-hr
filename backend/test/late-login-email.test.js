@@ -1,9 +1,9 @@
 /**
- * Late Login (manual request) — now an INFORMATION record, NOT an approval workflow.
- *   • Submission → information-only HR email (no Approve/Reject, no token), FROM the
- *     employee's own mailbox.
- *   • Daily verification job → if the employee checked in, mark 'completed'; else mark
- *     'absent_leave_required' and email the employee to apply Leave (deduped by ledger).
+ * Late Login (manual request) — an HR/Admin APPROVAL workflow (NO deduction of any kind).
+ *   • Submission → created as 'manager_pending' (Pending Approval) and an approval-required
+ *     email is sent to HR/Admin. A decision (approve/reject) is made via managerDecision.
+ *   • Daily job → an INFORMATIONAL reminder only: if the employee has no check-in, email them
+ *     to apply Leave (deduped by ledger). It NEVER changes the request's status.
  *
  * Microsoft Graph is never contacted (mock transport). No live data.
  */
@@ -105,7 +105,7 @@ test('duplicate: an existing active Late Login for the same employee+date is rej
 test('different employee, same date → allowed (duplicate guard is per employee)', async () => {
   const created = stubCreate({ existingForDate: false });   // no record for THIS employee
   const r = await lateLogin.create({ employeeId: 'E2', employeeName: 'Other', date: TODAY, expectedTime: '16:30', actualTime: '18:30', reason: 'x' });
-  assert.strictEqual(r.record.status, 'submitted');
+  assert.strictEqual(r.record.status, 'manager_pending');   // Late Login now requires HR/Admin approval
   assert.strictEqual(created.length, 1);
 });
 
@@ -123,12 +123,12 @@ test('Late Login BEFORE shift start → 400 "must be later than Shift Start Time
   );
 });
 
-test('Late Login AFTER shift start → allowed; status=submitted; shift start is server-resolved', async () => {
+test('Late Login AFTER shift start → allowed; status=manager_pending; shift start is server-resolved', async () => {
   const created = stubCreate({ shiftStart: '16:30' });
   const r = await lateLogin.create({ employeeId: 'E1', employeeName: 'V', date: TODAY, expectedTime: 'ignored', actualTime: '18:30', reason: 'x' });
-  assert.strictEqual(r.record.status, 'submitted');
+  assert.strictEqual(r.record.status, 'manager_pending');   // HR/Admin approval required
   assert.strictEqual(created[0].hr_expectedtime, '16:30', 'shift start comes from the shift config, not the client');
-  assert.ok(!('hr_managerstatus' in created[0]) || created[0].hr_managerstatus === '', 'no approval state');
+  assert.strictEqual(created[0].hr_managerstatus, 'pending', 'awaiting HR/Admin decision');
 });
 
 test('AM/PM preserved: a 11:30 PM late login is stored as 23:30 (not 11:30)', async () => {
@@ -141,7 +141,7 @@ test('AM/PM preserved: a 11:30 PM late login is stored as 23:30 (not 11:30)', as
 test('Late Login 30 min late → allowed', async () => {
   const created = stubCreate({ shiftStart: '09:00' });
   const r = await lateLogin.create({ employeeId: 'E1', employeeName: 'V', date: TODAY, actualTime: '09:30', reason: 'bus' });
-  assert.strictEqual(r.record.status, 'submitted');
+  assert.strictEqual(r.record.status, 'manager_pending');   // HR/Admin approval required
   assert.strictEqual(created.length, 1);
 });
 
@@ -247,7 +247,7 @@ function stubForVerify({ status = 'submitted', punches = null } = {}) {
   return updates;
 }
 
-test('verify: employee checked in → record marked completed, NO leave email', async () => {
+test('verify: employee checked in → NO status change, NO leave email', async () => {
   ledger.setStore(memStore());
   const updates = stubForVerify({ punches: [{ t: '10:15', d: 'in' }] });
   const sent = [];
@@ -255,18 +255,20 @@ test('verify: employee checked in → record marked completed, NO leave email', 
   const r = await lateLogin.verifyTodaysAttendance();
   assert.strictEqual(r.attended, 1);
   assert.strictEqual(r.absent, 0);
-  assert.deepStrictEqual(updates.map(u => u.patch.hr_status), ['completed']);
+  // Status is owned by the HR/Admin approval lifecycle — the daily job NEVER flips it.
+  assert.strictEqual(updates.length, 0, 'no status write when present');
   assert.strictEqual(sent.length, 0, 'no leave email when present');
 });
 
-test('verify: no check-in → marked absent_leave_required + ONE leave email to employee', async () => {
+test('verify: no check-in → ONE leave email to employee, status UNCHANGED', async () => {
   ledger.setStore(memStore());
   const updates = stubForVerify({ punches: null });
   const sent = [];
   notif.setTransport((req, ctx) => sent.push({ req, ctx }));
   const r = await lateLogin.verifyTodaysAttendance();
   assert.strictEqual(r.absent, 1);
-  assert.deepStrictEqual(updates.map(u => u.patch.hr_status), ['absent_leave_required']);
+  // Email-only reminder; the daily job must NOT change the request's status.
+  assert.strictEqual(updates.length, 0, 'no status write — approval lifecycle owns status');
   assert.strictEqual(sent.length, 1, 'one leave-required email');
   assert.deepStrictEqual(toOf(sent[0].req), ['vishwesh@crmonce.com']);   // TO the employee
   assert.deepStrictEqual(ccOf(sent[0].req), ['info@crmonce.com']);       // §E: CC info@

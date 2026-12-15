@@ -273,7 +273,14 @@ export default function LateLoginPage({ requestType = 'late_login' } = {}) {
     total: rows.length,
     submitted: rows.filter(r => r.status === 'submitted').length,
     completed: rows.filter(r => r.status === 'completed').length,
+    pending: rows.filter(r => r.status === 'manager_pending').length,
+    approved: rows.filter(r => r.status === 'manager_approved').length,
   }), [rows]);
+  // Late Login now flows through HR/Admin approval → surface Pending/Approved instead of the
+  // legacy Submitted/Completed counters. Early Logout keeps its existing summary.
+  const summaryCards = requestType === 'late_login'
+    ? [{ label: 'Total', v: counts.total, a: 'text-gray-900' }, { label: 'Pending Approval', v: counts.pending, a: 'text-amber-600' }, { label: 'Approved', v: counts.approved, a: 'text-emerald-600' }]
+    : [{ label: 'Total', v: counts.total, a: 'text-gray-900' }, { label: 'Submitted', v: counts.submitted, a: 'text-blue-600' }, { label: 'Completed', v: counts.completed, a: 'text-emerald-600' }];
 
   const doExport = async (fmtType) => {
     try {
@@ -296,7 +303,7 @@ export default function LateLoginPage({ requestType = 'late_login' } = {}) {
 
       {/* Summary cards */}
       <div className="grid grid-cols-3 gap-3 max-w-lg">
-        {[{ label: 'Total', v: counts.total, a: 'text-gray-900' }, { label: 'Submitted', v: counts.submitted, a: 'text-blue-600' }, { label: 'Completed', v: counts.completed, a: 'text-emerald-600' }].map(c => (
+        {summaryCards.map(c => (
           <div key={c.label} className="bg-white rounded-xl border border-gray-100 shadow-sm p-4">
             <p className="text-[11px] font-semibold uppercase tracking-wider text-gray-400">{c.label}</p>
             <p className={`text-2xl font-bold mt-1 ${c.a}`}>{c.v}</p>
@@ -314,9 +321,10 @@ export default function LateLoginPage({ requestType = 'late_login' } = {}) {
         <select value={statusF} onChange={e => setStatusF(e.target.value)} className="h-10 px-3 bg-white border border-gray-200 rounded-lg text-sm">
           <option value="">All Status</option>
           {requestType === 'late_login' ? (
-            // Late Login is information-only — show ONLY the statuses it can actually have.
-            // (No Auto-approved / CL Deducted / manager-approval statuses — those are Early Logout.)
+            // Late Login goes through HR/Admin approval (no deduction). Show the approval
+            // statuses first, then the informational/legacy ones (auto punch-only = Submitted).
             <>
+              <option value="manager_pending">Pending Approval</option><option value="manager_approved">Approved</option><option value="manager_rejected">Rejected</option>
               <option value="submitted">Submitted</option><option value="completed">Completed</option>
               <option value="absent_leave_required">Absent - Leave Required</option><option value="cancelled">Cancelled</option>
             </>
@@ -394,7 +402,11 @@ export default function LateLoginPage({ requestType = 'late_login' } = {}) {
                         <RequestLifecycleActions
                           type={requestType} id={r.id} status={canon(r)}
                           caps={{
-                            canEdit: ['submitted', 'pending'].includes(r.status),
+                            // Late Login: reason is editable while it is Pending Approval
+                            // (manager_pending). Early Logout keeps its original edit window.
+                            canEdit: requestType === 'late_login'
+                              ? ['submitted', 'pending', 'manager_pending'].includes(r.status)
+                              : ['submitted', 'pending'].includes(r.status),
                             // Late Login: Delete is removed (Edit-only). Early Logout keeps Delete.
                             canDelete: requestType !== 'late_login' && ['submitted', 'pending'].includes(r.status),
                             canResubmit: false, canCancel: false,

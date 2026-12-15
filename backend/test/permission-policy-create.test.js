@@ -3,8 +3,9 @@
  *
  * The monthly policy applies to EARLY LOGOUT ONLY. Under the CURRENT policy every early-logout
  * event is created `manager_pending` (requires HR / Super Admin approval; NO CL/salary penalty).
- * LATE LOGIN is information-only and EXEMPT — it is never counted, never approved by the policy,
- * never escalated, never debits CL. Pre-effective dates keep the legacy 'submitted' behaviour.
+ * LATE LOGIN is EXEMPT from the MONTHLY policy — it is never counted, never escalated, never
+ * debits CL — but it now requires HR/Admin approval, so create() stores it as manager_pending
+ * (no deduction). The punch scanner's auto record stays 'submitted' (informational).
  * No attendance punch is ever written. d365 + leave engine + notify are stubbed — no network.
  */
 process.env.NODE_ENV = 'test';
@@ -112,23 +113,25 @@ test('Early Logout 5th/6th event → manager_pending, no CL', async () => {
   }
 });
 
-// ── Late Login: EXEMPT — always information-only 'submitted', never the policy ──
-test('Late Login is EXEMPT: 1st/2nd/3rd/4th all → submitted, no warning, no CL (count ignored)', async () => {
+// ── Late Login: EXEMPT from the MONTHLY policy — manager_pending, no warning, no CL ──
+test('Late Login is EXEMPT from the monthly policy: 1st..5th all → manager_pending, no warning, no CL', async () => {
   for (const prior of [0, 1, 2, 3, 5]) {
     const s = stub({ priorByType: { late_login: prior } });
     const r = await lateLogin.create(mk({ requestType: 'late_login', actualTime: '09:30' }));   // 30 min late (valid)
-    assert.strictEqual(r.record.status, 'submitted', `prior=${prior} → submitted`);
-    assert.strictEqual(s.creates[0].payload.hr_status, 'submitted');
+    assert.strictEqual(r.record.status, 'manager_pending', `prior=${prior} → manager_pending (HR approval, not policy)`);
+    assert.strictEqual(s.creates[0].payload.hr_status, 'manager_pending');
+    assert.strictEqual(s.creates[0].payload.hr_managerstatus, 'pending');
     assert.strictEqual(r.warning, '', 'no monthly escalation warning for Late Login');
     assert.strictEqual(s.ledgerWrites.length, 0, 'Late Login never debits CL');
   }
 });
 
-test('Late Login and Early Logout: only Early Logout is policy-tracked', async () => {
-  // Late Login already has 5 this month → still 'submitted' (exempt). Early Logout 1st → manager_pending.
+test('Late Login and Early Logout: the MONTHLY policy counts only Early Logout', async () => {
+  // Late Login already has 5 this month → still manager_pending (exempt from the COUNT; no CL).
   let s = stub({ priorByType: { late_login: 5, early_logout: 0 } });
   const late = await lateLogin.create(mk({ requestType: 'late_login', actualTime: '09:30' }));
-  assert.strictEqual(late.record.status, 'submitted', 'Late Login is never policy-tracked');
+  assert.strictEqual(late.record.status, 'manager_pending', 'Late Login is never monthly-policy-tracked');
+  assert.strictEqual(s.ledgerWrites.length, 0, 'Late Login never debits CL regardless of monthly count');
   s = stub({ priorByType: { late_login: 5, early_logout: 0 } });
   const early = await lateLogin.create(mk({ requestType: 'early_logout', actualTime: '17:00' }));
   assert.strictEqual(early.record.status, 'manager_pending', 'Early Logout requires HR approval independently');
