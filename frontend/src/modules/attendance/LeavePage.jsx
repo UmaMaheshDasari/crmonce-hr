@@ -725,12 +725,13 @@ function ApplyLeaveModal({ onClose, editLeave }) {
 
           {/* Reason */}
           <div>
-            <label className="block text-sm font-semibold text-gray-700 mb-1.5">Reason</label>
+            <label className="block text-sm font-semibold text-gray-700 mb-1.5">Reason <span className="text-red-500">*</span></label>
             <textarea
               className="w-full px-4 py-3 bg-gray-50 border border-gray-200 rounded-xl text-sm text-gray-700 placeholder-gray-400 min-h-[7rem] resize-y focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400 outline-none transition-all"
               placeholder="Explain your reason — you can use multiple lines, paragraphs and bullet points…"
               maxLength={REASON_MAX}
               rows={5}
+              required
               value={form.reason}
               onChange={e => setForm(p => ({ ...p, reason: e.target.value.slice(0, REASON_MAX) }))}
             />
@@ -812,8 +813,8 @@ function ApplyLeaveModal({ onClose, editLeave }) {
             fullWidth
             onClick={() => mutation.mutate()}
             loading={mutation.isPending}
-            disabled={days <= 0 || (isEdit
-              ? (!form.from || !form.to || !form.reason.trim() || form.from > form.to)
+            disabled={days <= 0 || !form.reason.trim() || (isEdit
+              ? (!form.from || !form.to || form.from > form.to)
               : (!form.from || !form.to || !approverId || form.from < earliestStr || !!exhausted || certMissing))}
           >
             {isEdit ? 'Save Changes' : 'Submit Application'}
