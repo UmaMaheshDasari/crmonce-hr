@@ -96,7 +96,7 @@ test('recordPunchLateEvent: a PRE-effective date is skipped (no record, no debit
 test('recordPunchLateEvent: on/after the effective date creates a record', async () => {
   const H = harness({ priorQualifying: 0 });
   const r = await rec();
-  assert.strictEqual(r.status, 'manager_pending', 'auto-detected Late Login routes to HR/Admin approval (no deduction)');
+  assert.strictEqual(r.status, 'auto_approved', '1st auto-detected Late Login of the month is auto-approved (no deduction)');
   assert.strictEqual(H.records.length, 1);
 });
 

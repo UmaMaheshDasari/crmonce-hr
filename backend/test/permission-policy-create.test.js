@@ -3,9 +3,9 @@
  *
  * The monthly policy applies to EARLY LOGOUT ONLY. Under the CURRENT policy every early-logout
  * event is created `manager_pending` (requires HR / Super Admin approval; NO CL/salary penalty).
- * LATE LOGIN runs its OWN monthly auto-approval allowance (never the Early-Logout CL tier): the
- * 1st–3rd MANUAL request/month → auto_approved; the 4th+ → manager_pending. Auto-detected punch
- * records → manager_pending and never consume the manual allowance. No deduction of any kind.
+ * LATE LOGIN runs its OWN monthly auto-approval allowance (never the Early-Logout CL tier) over
+ * ONE combined sequence — manual AND auto-detected punch records count together: the 1st–3rd
+ * events/month → auto_approved; the 4th+ → manager_pending. No deduction of any kind.
  * No attendance punch is ever written. d365 + leave engine + notify are stubbed — no network.
  */
 process.env.NODE_ENV = 'test';

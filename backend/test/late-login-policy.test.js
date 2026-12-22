@@ -3,9 +3,9 @@
  *
  *   • Reason source is derived from the TRUSTED server-set hr_createdby, never from reason text:
  *     manual submissions carry the signed-in user (route sets it); auto-detected punch records
- *     carry AUTO_CREATED_BY. A system/auto source can NEVER be classified as a manual request.
- *   • Manual, employee-entered reason: 1st–3rd qualifying/month → auto_approved; 4th+ → manager_pending.
- *   • System-generated / auto-detected → manager_pending, and NEVER consume the manual allowance.
+ *     carry AUTO_CREATED_BY. The source is preserved for the UI badge only.
+ *   • ONE combined monthly sequence: manual AND auto-detected punch records count together.
+ *     1st–3rd qualifying events/month → auto_approved; 4th+ → manager_pending (HR/Admin approval).
  *   • A blank/whitespace manual reason is rejected (400) by the service (backend-authoritative).
  *   • No CL/leave/salary/attendance/payroll side effect ever (approval only).
  *   • Early Logout behaviour is unchanged.
@@ -107,36 +107,56 @@ test('whitespace-only reason → 400 (not a genuine reason)', async () => {
   assert.strictEqual(creates.length, 0);
 });
 
-// ── 4. System-generated / auto-detected reason routes to manager approval ────
-test('system source (createdBy = AUTO) → manager_pending even as the "1st" of the month', async () => {
-  monthRows([]);   // zero prior — a manual 1st would be auto-approved; a system source must NOT be
+// ── 4. Source is preserved but no longer changes the outcome ─────────────────
+test('system source (createdBy = AUTO), 1st of month → auto_approved, source preserved', async () => {
+  monthRows([]);   // zero prior → 1st event (any source) is auto-approved
   const r = await lateLogin.create(mk({ createdBy: AUTO, reason: 'Auto-detected late punch-in (no permission request)' }));
-  assert.strictEqual(r.record.status, 'manager_pending', 'system source is never auto-approved as manual');
-  assert.strictEqual(creates[0].hr_managerstatus, 'pending');
-  assert.strictEqual(creates[0].hr_createdby, AUTO, 'source preserved');
+  assert.strictEqual(r.record.status, 'auto_approved', 'the 1st event of the month is auto-approved regardless of source');
+  assert.strictEqual(creates[0].hr_managerstatus, '');
+  assert.strictEqual(creates[0].hr_createdby, AUTO, 'source preserved for the UI badge');
   assert.strictEqual(ledgerWrites.length, 0);
 });
 
-test('recordPunchLateEvent → manager_pending, source preserved, no CL', async () => {
+test('recordPunchLateEvent, 1st of month → auto_approved, source preserved, no CL', async () => {
   monthRows([]);
   const r = await lateLogin.recordPunchLateEvent({ employeeId: 'E1', employeeName: 'Emp', date: TODAY, firstPunch: '09:30', shiftStart: '09:00' });
-  assert.strictEqual(r.status, 'manager_pending');
+  assert.strictEqual(r.status, 'auto_approved');
+  assert.strictEqual(creates[0].hr_createdby, AUTO);
+  assert.strictEqual(creates[0].hr_managerstatus, '');
+  assert.strictEqual(ledgerWrites.length, 0);
+});
+
+test('recordPunchLateEvent, 4th of month → manager_pending, source preserved, no CL', async () => {
+  monthRows([{ hr_status: 'auto_approved' }, { hr_status: 'auto_approved' }, { hr_status: 'auto_approved' }]);
+  const r = await lateLogin.recordPunchLateEvent({ employeeId: 'E1', employeeName: 'Emp', date: TODAY, firstPunch: '09:30', shiftStart: '09:00' });
+  assert.strictEqual(r.status, 'manager_pending', '4th event (any source) → HR/Admin approval');
   assert.strictEqual(creates[0].hr_createdby, AUTO);
   assert.strictEqual(creates[0].hr_managerstatus, 'pending');
   assert.strictEqual(ledgerWrites.length, 0);
 });
 
-// ── 5. Punch-only records do NOT consume the monthly manual allowance ────────
-test('3 prior AUTO records + 0 manual → next MANUAL request is still the 1st (auto_approved)', async () => {
-  // Three auto-detected (system) records already exist this month — they must be excluded from
-  // the manual allowance, so a genuine manual request is still treated as the 1st.
+// ── 5. Punch-only records DO count toward the combined allowance ─────────────
+test('3 prior qualifying events (any source) → next request is the 4th (manager_pending)', async () => {
+  // The combined sequence counts every qualifying Late Login this month regardless of source,
+  // so three prior events (here auto-detected) make the next request the 4th → manager_pending.
   monthRows([
-    { hr_status: 'manager_pending', hr_createdby: AUTO },
-    { hr_status: 'manager_pending', hr_createdby: AUTO },
+    { hr_status: 'auto_approved', hr_createdby: AUTO },
+    { hr_status: 'auto_approved', hr_createdby: AUTO },
     { hr_status: 'manager_approved', hr_createdby: AUTO },
   ]);
   const r = await lateLogin.create(mk());
-  assert.strictEqual(r.record.status, 'auto_approved', 'auto-detected records never consume the allowance');
+  assert.strictEqual(r.record.status, 'manager_pending', 'punch-only records count toward the combined allowance');
+});
+
+// ── 5b. Mixed manual + punch share ONE sequence ──────────────────────────────
+test('2 manual + 1 punch prior → next (4th) → manager_pending; different reasons do not matter', async () => {
+  monthRows([
+    { hr_status: 'auto_approved', hr_createdby: 'User A' },
+    { hr_status: 'auto_approved', hr_createdby: AUTO },
+    { hr_status: 'auto_approved', hr_createdby: 'User A' },
+  ]);
+  const r = await lateLogin.create(mk({ reason: 'a completely different reason' }));
+  assert.strictEqual(r.record.status, 'manager_pending', 'one combined sequence across manual + punch; reason text is irrelevant');
 });
 
 // ── 6. Client cannot spoof a manual reason source (route sets it server-side) ─

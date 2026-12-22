@@ -1,8 +1,8 @@
 /**
  * Late Login (manual request) — monthly auto-approval policy (NO deduction of any kind).
- *   • Submission → 1st–3rd MANUAL request this month = auto_approved; 4th+ = manager_pending
- *     (approval-required email to HR/Admin, decided via managerDecision). Auto-detected punch
- *     records always → manager_pending and never consume the manual allowance.
+ *   • Submission → 1st–3rd event this month = auto_approved; 4th+ = manager_pending
+ *     (approval-required email to HR/Admin, decided via managerDecision). Manual and auto-detected
+ *     punch records share ONE combined monthly sequence (source changes the badge, not the tier).
  *   • Daily job → an INFORMATIONAL reminder only: if the employee has no check-in, email them
  *     to apply Leave (deduped by ledger). It NEVER changes the request's status.
  *
