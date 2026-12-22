@@ -33,10 +33,11 @@ const POLICY = {
   hrWarningAt: 4,
   finalWarningAt: 5,
   escalationFrom: 6,
-  // LATE LOGIN monthly auto-approval allowance: the first N MANUAL (employee-entered) requests
-  // each calendar month are auto_approved; the (N+1)th onward require HR/Admin approval
-  // (manager_pending). NO deduction of any kind is ever applied — auto-approved means approval
-  // only. Auto-detected punch records never consume this allowance (see decideLateLogin caller).
+  // LATE LOGIN monthly auto-approval allowance: the first N qualifying Late Logins each calendar
+  // month are auto_approved; the (N+1)th onward require HR/Admin approval (manager_pending). BOTH
+  // manual (employee-entered) and auto-detected punch-only records count toward and receive this
+  // allowance — ONE combined sequence per employee+month. NO deduction of any kind is ever applied
+  // — auto-approved means approval only.
   lateLoginAutoApprovals: Number(process.env.LATE_LOGIN_AUTO_APPROVALS) || 3,
   // NOTE: no CL/salary deduction is ever applied by this policy. The clPerEvent/managerApproval
   // tiers were REMOVED; the ledger helpers below remain only to DETECT & report legacy penalties.
@@ -84,15 +85,15 @@ function decide(priorQualifying) {
 }
 
 /**
- * Late Login outcome for the Nth MANUAL qualifying request this month (PURE; no deduction ever).
- * `priorManualQualifying` = how many MANUAL (employee-entered) qualifying Late Login requests the
- * employee already has this month (0-based); N = that + 1. The first `lateLoginAutoApprovals`
- * (default 3) → auto_approved; the rest → manager_pending (HR/Admin approval). Auto-detected
- * punch records are NOT manual and must never be passed here — they route to manager_pending
- * directly and never consume this allowance. Returns { n, outcome }.
+ * Late Login outcome for the Nth qualifying event this month (PURE; no deduction ever).
+ * `priorQualifying` = how many qualifying Late Login records the employee already has this month
+ * (0-based), counting BOTH manual (employee-entered) and auto-detected punch-only records as ONE
+ * combined sequence; N = that + 1. The first `lateLoginAutoApprovals` (default 3) → auto_approved;
+ * the rest → manager_pending (HR/Admin approval). The record's source (hr_createdby) does not
+ * affect this decision — it is kept only for the UI badge. Returns { n, outcome }.
  */
-function decideLateLogin(priorManualQualifying) {
-  const n = (Number(priorManualQualifying) || 0) + 1;
+function decideLateLogin(priorQualifying) {
+  const n = (Number(priorQualifying) || 0) + 1;
   const outcome = n <= POLICY.lateLoginAutoApprovals ? STATUS.AUTO_APPROVED : STATUS.MANAGER_PENDING;
   return { n, outcome };
 }

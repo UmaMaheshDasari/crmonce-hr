@@ -7,11 +7,12 @@
  * The 1st–3rd emails are keyed by the EVENT DATE; 4th/5th per month; 6th+ per event count.
  *
  * LATE LOGIN is EXEMPT from the Early-Logout monthly tier (notifyPolicyOutcome never fires for
- * it). It runs its own auto-approval policy: the 1st–3rd MANUAL request/month → auto_approved
- * (no email); the 4th+ → manager_pending + approval-required email. The punch scanner's
- * auto-detected record → manager_pending (source preserved) + the SAME approval-required email,
- * deduped per (employee, date) so a repeated punch never re-notifies. NO leave/salary/CL is ever
- * touched (no deduction of any kind).
+ * it). It runs its own auto-approval policy over ONE combined monthly sequence (manual AND
+ * auto-detected punch records counted together): the 1st–3rd events/month → auto_approved
+ * (no email); the 4th+ → manager_pending + approval-required email. A punch record's source is
+ * preserved (hr_createdby) for the UI badge only; an auto_approved punch sends NO email, while a
+ * 4th+ punch sends the SAME approval-required email, deduped per (employee, date) so a repeated
+ * punch never re-notifies. NO leave/salary/CL is ever touched (no deduction of any kind).
  * d365 / leave engine / notifications stubbed; no network.
  */
 process.env.NODE_ENV = 'test';
@@ -204,22 +205,44 @@ test('create() Late Login 4th manual this month → manager_pending + HR approva
   assert.strictEqual(ledgerWrites, 0, 'no CL/leave/salary write (no deduction)');
 });
 
-test('recordPunchLateEvent() auto-detected Late Login → manager_pending + HR approval email, source preserved', async () => {
+test('recordPunchLateEvent() auto-detected Late Login, 4th event → manager_pending + HR approval email, source preserved', async () => {
+  // Three prior qualifying events this month (any source) → this punch is the 4th → manager_pending.
   d365.getList = async (entity, opts) => {
     const f = String(opts?.filter || '');
     if (entity === LATE && /hr_date eq/.test(f)) return { data: [] };       // existingLateFor → none
+    if (entity === LATE && /hr_month eq/.test(f)) return { data: [{ hr_status: 'auto_approved' }, { hr_status: 'auto_approved' }, { hr_status: 'auto_approved' }] };
     if (entity === EMP) return { data: [{ hr_email: 'hr@crmonce.com' }] };
     return { data: [] };
   };
   let payload = null;
   d365.create = async (_e, p) => { payload = p; return { hr_lateloginid: 'AUTO1' }; };
   const r = await lateLogin.recordPunchLateEvent({ employeeId: 'E1', employeeName: 'Emp', date: TODAY, firstPunch: '09:30', shiftStart: '09:00' });
-  assert.strictEqual(r.status, 'manager_pending', 'auto-detected routes to HR/Admin approval');
+  assert.strictEqual(r.status, 'manager_pending', '4th auto-detected event routes to HR/Admin approval');
   assert.strictEqual(payload.hr_managerstatus, 'pending');
-  assert.strictEqual(payload.hr_createdby, lateLogin.AUTO_CREATED_BY, 'system source preserved (never looks manual)');
+  assert.strictEqual(payload.hr_createdby, lateLogin.AUTO_CREATED_BY, 'system source preserved (for the UI badge)');
   await flushUntil(() => sent.length >= 1);
   assert.strictEqual(sent.length, 1, 'the SAME approval-required email as a manual 4th+ request');
   assert.strictEqual(sent[0].type, 'LATE_LOGIN_APPROVAL_REQUIRED');
+  assert.strictEqual(ledgerWrites, 0, 'no CL/leave/salary (no deduction)');
+});
+
+test('recordPunchLateEvent() auto-detected Late Login, 1st event → auto_approved + NO approval email', async () => {
+  // Zero prior events this month → this punch is the 1st → auto_approved (no HR decision needed).
+  d365.getList = async (entity, opts) => {
+    const f = String(opts?.filter || '');
+    if (entity === LATE && /hr_date eq/.test(f)) return { data: [] };       // existingLateFor → none
+    if (entity === LATE && /hr_month eq/.test(f)) return { data: [] };      // no prior events
+    if (entity === EMP) return { data: [{ hr_email: 'hr@crmonce.com' }] };
+    return { data: [] };
+  };
+  let payload = null;
+  d365.create = async (_e, p) => { payload = p; return { hr_lateloginid: 'AUTO1' }; };
+  const r = await lateLogin.recordPunchLateEvent({ employeeId: 'E1', employeeName: 'Emp', date: TODAY, firstPunch: '09:30', shiftStart: '09:00' });
+  assert.strictEqual(r.status, 'auto_approved', '1st auto-detected event is auto-approved');
+  assert.strictEqual(payload.hr_managerstatus, '', 'auto-approved → no manager status');
+  assert.strictEqual(payload.hr_createdby, lateLogin.AUTO_CREATED_BY, 'system source preserved (for the UI badge)');
+  await new Promise(res => setImmediate(res));
+  assert.strictEqual(sent.length, 0, 'an auto-approved punch sends NO approval email (nothing to decide)');
   assert.strictEqual(ledgerWrites, 0, 'no CL/leave/salary (no deduction)');
 });
 
