@@ -293,6 +293,63 @@ function permissionMinutes({ requestType, ref, time }) {
     : (((t - r) % 1440) + 1440) % 1440;   // shift START → login
 }
 
+/**
+ * ── OVERTIME DEDUCTION FOR APPROVED PERMISSIONS ──────────────────────────────
+ *
+ * Hours to subtract from a PERIOD's overtime: the Late Login / Early Logout time
+ * an employee was actually GRANTED over that period.
+ *
+ * ONLY APPROVED RECORDS COUNT. `auto_approved` (the first N of the month under
+ * POLICY) and `manager_approved` are approvals, so they deduct. Nothing else
+ * does, and each exclusion is deliberate:
+ *   • manager_pending / hr_review  — not approved YET
+ *   • manager_rejected / rejected / cancelled — refused, nothing was granted
+ *   • cl_deducted — ALREADY paid for with a half-day casual-leave debit; taking
+ *     overtime on top would penalise one event twice
+ *
+ * Each record is capped at its own type's policy maximum via maxMinutesFor(), so
+ * a hand-edited or malformed time cannot deduct more than the request could
+ * legitimately have been granted for. Minutes come from permissionMinutes(),
+ * the same overnight-safe helper the edit path uses — hr_expectedtime is the
+ * shift boundary the request was measured against, so the two can never drift.
+ *
+ * PERIOD-SCOPED ONLY. Never apply this to one day's overtime: leaving early
+ * already lowers that day's effectiveHours and therefore that day's overtime,
+ * so netting the same permission against it would count the loss twice. The
+ * per-day figures /my-status and /hr/overview report stay untouched.
+ *
+ * Pure: takes records that are already loaded, reads nothing.
+ */
+const OT_DEDUCTING_STATUSES = new Set([PP.STATUS.AUTO_APPROVED, PP.STATUS.MANAGER_APPROVED]);
+
+/** Does this permission record deduct from overtime? (see the reasoning above) */
+const deductsOvertime = (record) =>
+  OT_DEDUCTING_STATUSES.has(String(record?.status ?? record?.hr_status ?? ''));
+
+/**
+ * @param records permission records — shape()'d or raw hr_*, both accepted
+ * @param from/to  inclusive "YYYY-MM-DD" bounds; omit to count every record given
+ * @returns hours, rounded to 2dp
+ */
+function overtimeDeductionHours(records = [], { from, to } = {}) {
+  let minutes = 0;
+  for (const r of records || []) {
+    if (!deductsOvertime(r)) continue;
+    const ds = String(r.date ?? r.hr_date ?? '').slice(0, 10);
+    if (from && ds && ds < String(from)) continue;
+    if (to && ds && ds > String(to)) continue;
+    const requestType = String(r.requestType ?? r.hr_requesttype ?? 'late_login');
+    const granted = permissionMinutes({
+      requestType,
+      ref: r.expectedTime ?? r.hr_expectedtime,
+      time: r.actualTime ?? r.hr_actualtime,
+    });
+    if (granted == null || !(granted > 0)) continue;
+    minutes += Math.min(granted, maxMinutesFor(requestType));
+  }
+  return Math.round((minutes / 60) * 100) / 100;
+}
+
 // The LAST (logout) punch "HH:MM" for an employee on a date, from the authoritative
 // attendance record, or '' when there is no record / no punch yet. Best-effort (a read
 // failure or an un-synced day returns '' so Early Logout falls back to manual entry).
@@ -1037,6 +1094,7 @@ module.exports = {
   lateByMinutes, emailLateLoginInfoToHR, emailLeaveRequired, hasCheckIn, verifyTodaysAttendance,
   resolveShiftStart, resolveShiftEnd, resolveShiftWindow,
   evaluatePermission, permissionMinutes, rangeMessage, MAX_PERMISSION_MINUTES, LIMIT_MESSAGE,
+  overtimeDeductionHours, deductsOvertime, OT_DEDUCTING_STATUSES,
   EARLY_LOGOUT_MAX_MINUTES, EARLY_LIMIT_MESSAGE, maxMinutesFor, limitMessageFor,
   lastPunchFor, earlyLogoutPreview,
   existingLateFor, recordPunchLateEvent, reversePunchAutoRecord, markAutoRecordIneligible, AUTO_CREATED_BY,
