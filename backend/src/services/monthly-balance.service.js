@@ -136,12 +136,15 @@ async function buildMonthlyBalance({ employeeId, year, month } = {}) {
     from, capTo,
   ).get(employeeId) || new Map();
 
-  // Approved required-hour REDUCTIONS (from the Attendance Request approval system) →
-  // date → { adj, el }. Two kinds both reduce ONLY that day's required working hours:
-  //   • hour_adjustment — HR-granted hours (§2)
+  // Approved required-hour REDUCTIONS → date → { adj, el }. Both kinds reduce ONLY that
+  // day's required working hours (never a deduction, never worked hours, §2/§20):
+  //   • hour_adjustment — HR-granted hours
   //   • early_logout    — permitted early leave; granted hours = shift end − requested logout
-  // Read-only; the hours column is optional so this degrades to "none" until one exists.
   const adjMap = new Map();
+
+  // (a) LEGACY Attendance-Request path (hr_attendancerequests, hr_punchtype='early_logout'
+  //     with hr_adjustmenthours). Kept for backward compatibility; the optional hours column
+  //     degrades to "none" until provisioned.
   try {
     const REQ = d365.constructor.entities.attendanceRequest;
     const { data: reqs } = await d365.getListOptional(REQ, {
@@ -158,6 +161,35 @@ async function buildMonthlyBalance({ employeeId, year, month } = {}) {
       adjMap.set(ds, cur);
     }
   } catch { /* table/column not provisioned yet → no adjustments */ }
+
+  // (b) CURRENT Early-Logout path (hr_latelogins, hr_requesttype='early_logout'). This is where
+  //     the self-service Early Logout feature actually stores requests — the legacy path above
+  //     never sees them. An APPROVED early-logout (auto_approved / manager_approved) reduces its
+  //     day's required hours by the GRANTED time (shift end − requested logout), so the excused
+  //     hours become poolable (§Scenario 1) instead of a firm half-day shortage (§Scenario 2) —
+  //     i.e. an approved early logout is covered by the month's surplus, never salary-deducted.
+  //     Granted minutes + per-type cap come from the SAME helpers the overtime deduction uses
+  //     (permissionMinutes / maxMinutesFor / deductsOvertime), so the two can never drift.
+  try {
+    const ll = require('./late-login.service');
+    const LATE = d365.constructor.entities.lateLogin;
+    const { data: els } = await d365.getListOptional(LATE, {
+      select: 'hr_date,hr_expectedtime,hr_actualtime,hr_status', optionalSelect: 'hr_requesttype',
+      filter: `hr_employeeid eq '${employeeId}' and hr_requesttype eq 'early_logout' and hr_date ge ${from} and hr_date le ${capTo}`,
+    });
+    for (const r of (els || [])) {
+      if (!ll.deductsOvertime(r)) continue;   // ONLY approved records (auto/manager approved)
+      const ds = String(r.hr_date || '').slice(0, 10);
+      if (!ds) continue;
+      const mins = ll.permissionMinutes({ requestType: 'early_logout', ref: r.hr_expectedtime, time: r.hr_actualtime });
+      if (!(mins > 0)) continue;
+      const h = round2(Math.min(mins, ll.maxMinutesFor('early_logout')) / 60);   // capped at 4h
+      if (!(h > 0)) continue;
+      const cur = adjMap.get(ds) || { adj: 0, el: 0 };
+      cur.el = round2(cur.el + h);
+      adjMap.set(ds, cur);
+    }
+  } catch { /* table/column not provisioned or helper unavailable → no early-logout reduction */ }
 
   const firstDate = await firstAttendanceDate(employeeId);
   let effFrom = firstDate && firstDate > from ? firstDate : from;   // clamp to first punch
