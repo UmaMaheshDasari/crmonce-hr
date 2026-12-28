@@ -5,6 +5,7 @@ import { useAuth } from '../../context/AuthContext';
 import Button from '../../components/Button';
 import { PlusIcon, XMarkIcon, ArrowDownTrayIcon } from '@heroicons/react/24/outline';
 import RequestLifecycleActions from '../../components/RequestLifecycleActions';
+import RejectReasonModal from '../../components/RejectReasonModal';
 import { format, subDays } from 'date-fns';
 import toast from 'react-hot-toast';
 
@@ -96,17 +97,20 @@ function SubmitModal({ requestType, cfg, isHR, employees, policy, editRecord, on
   const shiftTime = (isEdit ? (editRecord.expectedTime || shiftOf(policy))
     : ((isHR && f.employeeId) ? shiftOf(empPolicy) : shiftOf(policy))) || '';
 
-  // Early Logout: the logout time is AUTO-detected from the employee's LAST punch for the
-  // selected date (not typed). Refetched whenever the date (or HR-selected employee) changes.
+  // Early Logout logout-time behaviour depends on the date:
+  //   • PAST date   → the logout already happened → suggest the employee's LAST punch (editable).
+  //   • TODAY/FUTURE → the logout hasn't happened → the employee selects the intended time (manual).
+  const isPastDate = isEarly && !!f.date && f.date < todayStr;
   const previewEmp = (isHR && !isEdit) ? f.employeeId : undefined;
   const { data: preview } = useQuery({
     queryKey: [`${cfg.key}-elpreview`, previewEmp || 'self', f.date],
     queryFn: () => lateLoginApi.earlyLogoutPreview({ date: f.date, employeeId: previewEmp }).then(r => r.data),
-    enabled: isEarly && !isEdit && !!f.date && (!(isHR) || !!f.employeeId),
+    enabled: isEarly && !isEdit && isPastDate && (!isHR || !!f.employeeId),
   });
-  const autoPunch = isEarly && !isEdit ? (preview?.lastPunch || '') : '';
-  // When a last punch is detected, drive the logout time from it (read-only). If none is found
-  // (day not yet synced), the field stays editable so the employee can still submit manually.
+  // Only past dates get a last-punch suggestion; today/future stay manual.
+  const autoPunch = (isEarly && !isEdit && isPastDate) ? (preview?.lastPunch || '') : '';
+  // Suggest the detected punch for a past date. It stays fully editable — refreshing only when the
+  // date (→ a new autoPunch) changes, so a manual edit is never clobbered.
   useEffect(() => {
     if (autoPunch) setF(p => (p.actualTime === autoPunch ? p : { ...p, actualTime: autoPunch }));
   }, [autoPunch]);
@@ -149,7 +153,7 @@ function SubmitModal({ requestType, cfg, isHR, employees, policy, editRecord, on
           <div className="text-xs text-gray-500 space-y-1">
             {requestType === 'early_logout' ? (
               <>
-                <p>The logout time is taken from your <b>last punch</b> on the selected date. Allowed up to <b>4 hours</b> early; beyond that, please apply for a <b>half-day leave</b>.</p>
+                <p>For a <b>past date</b> the logout time is <b>suggested from your last punch</b> (editable); for <b>today or a future date</b> you <b>select</b> your intended logout time. Allowed up to <b>4 hours</b> early; beyond that, please apply for a <b>half-day leave</b>.</p>
                 <p>Every Early Logout request requires <b>HR / Admin approval</b>. No leave or salary is deducted.</p>
                 {policy?.usage && <p className="font-semibold text-gray-700">This month: {policy.usage.used} Early Logout {policy.usage.used === 1 ? 'request' : 'requests'} submitted.</p>}
               </>
@@ -158,13 +162,13 @@ function SubmitModal({ requestType, cfg, isHR, employees, policy, editRecord, on
             )}
           </div>
           {isHR && !isEdit && (
-            <div><label className="block text-xs font-semibold text-gray-600 mb-1">Employee</label>
+            <div><label className="block text-xs font-semibold text-gray-600 mb-1">Employee <span className="text-red-500">*</span></label>
               <select className={inp} value={f.employeeId} onChange={e => setF(p => ({ ...p, employeeId: e.target.value }))}>
                 <option value="">Select employee…</option>
                 {employees.map(e => <option key={e.hr_hremployeeid} value={e.hr_hremployeeid}>{e.hr_hremployee1}</option>)}
               </select></div>
           )}
-          <div><label className="block text-xs font-semibold text-gray-600 mb-1">Date</label>
+          <div><label className="block text-xs font-semibold text-gray-600 mb-1">Date <span className="text-red-500">*</span></label>
             <input type="date" min={minDate} max={maxDate} className={inp} value={f.date} onChange={e => setF(p => ({ ...p, date: e.target.value }))} /></div>
           <div className="grid grid-cols-2 gap-3">
             <div>
@@ -177,31 +181,34 @@ function SubmitModal({ requestType, cfg, isHR, employees, policy, editRecord, on
             </div>
             <div>
               <label className="flex items-center justify-between text-xs font-semibold text-gray-600 mb-1">
-                <span>{cfg.timeLabel}</span>
-                {autoPunch && <span className="text-[10px] font-medium text-indigo-500 bg-indigo-50 border border-indigo-100 rounded px-1.5 py-0.5">Auto</span>}
+                <span>{cfg.timeLabel} <span className="text-red-500">*</span></span>
+                {isEarly && autoPunch && f.actualTime === autoPunch && (
+                  <span className="text-[10px] font-medium text-indigo-500 bg-indigo-50 border border-indigo-100 rounded px-1.5 py-0.5">Suggested</span>
+                )}
               </label>
               <input
                 type="time"
-                readOnly={!!autoPunch}
-                className={`${inp} ${autoPunch ? 'bg-gray-100 text-gray-600 cursor-not-allowed' : ''} ${timeError ? 'border-red-300 ring-2 ring-red-500/20' : ''}`}
+                className={`${inp} ${timeError ? 'border-red-300 ring-2 ring-red-500/20' : ''}`}
                 value={f.actualTime}
-                onChange={e => { if (!autoPunch) setF(p => ({ ...p, actualTime: e.target.value })); }}
+                onChange={e => setF(p => ({ ...p, actualTime: e.target.value }))}
               />
             </div>
           </div>
           {isEarly && (
             autoPunch
-              ? <p className="text-[11px] text-gray-500">Detected from your last punch on this date.</p>
-              : (!isEdit && f.date && (!isHR || f.employeeId) && preview && !preview.lastPunch)
-                ? <p className="text-[11px] text-gray-500">No punch found for this date yet — enter your logout time manually.</p>
-                : null
+              ? <p className="text-[11px] text-gray-500">Suggested from your last punch on this date — you can change it if needed.{f.actualTime !== autoPunch && <button type="button" className="ml-1 text-indigo-600 hover:underline" onClick={() => setF(p => ({ ...p, actualTime: autoPunch }))}>Use last punch ({to12h(autoPunch)})</button>}</p>
+              : (!isEdit && isPastDate && preview && !preview.lastPunch)
+                ? <p className="text-[11px] text-gray-500">No punch found for this date — enter the logout time manually.</p>
+                : (!isEdit && isEarly && f.date && !isPastDate)
+                  ? <p className="text-[11px] text-gray-500">Select your intended logout time.</p>
+                  : null
           )}
           {timeError ? (
             <p className="text-xs font-semibold text-red-600">{timeError}</p>
           ) : (shiftTime && f.actualTime && diff > 0 && (
             <p className="text-xs font-semibold text-amber-700">{cfg.diffLabel}: {longDur(diff)}</p>
           ))}
-          <div><label className="block text-xs font-semibold text-gray-600 mb-1">Reason</label>
+          <div><label className="block text-xs font-semibold text-gray-600 mb-1">Reason <span className="text-red-500">*</span></label>
             <input className={inp} value={f.reason} onChange={e => setF(p => ({ ...p, reason: e.target.value }))} placeholder={cfg.timePlaceholder} /></div>
           <div><label className="block text-xs font-semibold text-gray-600 mb-1">Remarks (optional)</label>
             <input className={inp} value={f.remarks} onChange={e => setF(p => ({ ...p, remarks: e.target.value }))} /></div>
@@ -244,10 +251,11 @@ export default function LateLoginPage({ requestType = 'late_login' } = {}) {
   const { data: listRes, isLoading } = useQuery({ queryKey: [cfg.key, period, statusF, deptF, empF], queryFn: () => lateLoginApi.list(params).then(r => r.data) });
   const rows = useMemo(() => listRes?.data || [], [listRes]);
 
-  // HR/Admin decision on a 3rd (manager_pending) permission.
+  // HR/Admin decision on a pending (manager_pending) permission. Reject requires a reason.
+  const [rejectId, setRejectId] = useState(null);
   const decide = useMutation({
-    mutationFn: ({ id, action }) => (action === 'approve' ? lateLoginApi.approve(id) : lateLoginApi.reject(id)),
-    onSuccess: (_r, v) => { toast.success(`Request ${v.action === 'approve' ? 'approved' : 'rejected'}`); qc.invalidateQueries({ queryKey: [cfg.key] }); },
+    mutationFn: ({ id, action, reason }) => (action === 'approve' ? lateLoginApi.approve(id) : lateLoginApi.reject(id, { reason })),
+    onSuccess: (_r, v) => { toast.success(`Request ${v.action === 'approve' ? 'approved' : 'rejected'}`); setRejectId(null); qc.invalidateQueries({ queryKey: [cfg.key] }); },
     onError: (e) => toast.error(e.response?.data?.error || 'Action failed'),
   });
 
@@ -358,7 +366,7 @@ export default function LateLoginPage({ requestType = 'late_login' } = {}) {
                         <>
                           <button onClick={() => decide.mutate({ id: r.id, action: 'approve' })} disabled={decide.isPending}
                             className="px-2 py-1 text-xs font-semibold rounded-lg bg-emerald-50 text-emerald-700 hover:bg-emerald-100 disabled:opacity-50">Approve</button>
-                          <button onClick={() => decide.mutate({ id: r.id, action: 'reject' })} disabled={decide.isPending}
+                          <button onClick={() => setRejectId(r.id)} disabled={decide.isPending}
                             className="px-2 py-1 text-xs font-semibold rounded-lg bg-red-50 text-red-700 hover:bg-red-100 disabled:opacity-50">Reject</button>
                         </>
                       ) : r.employeeId === user?.id ? (
@@ -385,6 +393,15 @@ export default function LateLoginPage({ requestType = 'late_login' } = {}) {
       </div>
 
       {(show || editRec) && <SubmitModal requestType={requestType} cfg={cfg} isHR={hr} employees={employees} policy={policy} editRecord={editRec} onClose={() => { setShow(false); setEditRec(null); }} />}
+
+      <RejectReasonModal
+        open={!!rejectId}
+        title={`Reject ${cfg.title}`}
+        subtitle="The employee will see this reason."
+        loading={decide.isPending}
+        onConfirm={(reason) => decide.mutate({ id: rejectId, action: 'reject', reason })}
+        onClose={() => setRejectId(null)}
+      />
     </div>
   );
 }

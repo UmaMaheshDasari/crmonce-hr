@@ -431,19 +431,25 @@ export default function PayrollPage() {
             {MONTHS.map((m, i) => <option key={m} value={i + 1}>{m}</option>)}
           </select>
           {canProcess && (
-            <button
-              onClick={() => {
-                if (!filterMonth) { toast.error('Pick a specific month to release all.'); return; }
-                const period = `${MONTHS[filterMonth - 1]} ${filterYear}`;
-                if (!window.confirm(`Release ALL approved payrolls for ${period}?\n\nOnly Approved records are released. Drafts are skipped (approve them first) and already-released records stay as they are.`)) return;
-                releaseMonthMutation.mutate({ month: filterMonth, year: filterYear });
-              }}
-              disabled={!filterMonth || releaseMonthMutation.isPending}
-              title={filterMonth ? 'Release every approved payroll for the selected month' : 'Pick a specific month first'}
-              className="ml-auto inline-flex items-center gap-2 px-4 py-2 bg-emerald-600 text-white text-sm font-semibold rounded-lg shadow-sm hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-            >
-              <BanknotesIcon className="w-4 h-4" /> {releaseMonthMutation.isPending ? 'Releasing…' : 'Release All (Approved)'}
-            </button>
+            <div className="ml-auto flex items-center gap-3">
+              {/* Release All works one month at a time — guide the HR user when "All months" is selected. */}
+              {!filterMonth && (
+                <span className="text-xs text-amber-600 font-medium hidden sm:inline">Select a month to release its approved payrolls</span>
+              )}
+              <button
+                onClick={() => {
+                  if (!filterMonth) { toast.error('Select a specific month above to release its approved payrolls.'); return; }
+                  const period = `${MONTHS[filterMonth - 1]} ${filterYear}`;
+                  if (!window.confirm(`Release ALL approved payrolls for ${period}?\n\nOnly Approved records are released. Drafts are skipped (approve them first) and already-released records stay as they are.`)) return;
+                  releaseMonthMutation.mutate({ month: filterMonth, year: filterYear });
+                }}
+                disabled={!filterMonth || releaseMonthMutation.isPending}
+                title={filterMonth ? `Release every approved payroll for ${MONTHS[filterMonth - 1]} ${filterYear}` : 'Select a specific month above — Release All releases one month at a time'}
+                className="inline-flex items-center gap-2 px-4 py-2 bg-emerald-600 text-white text-sm font-semibold rounded-lg shadow-sm hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+              >
+                <BanknotesIcon className="w-4 h-4" /> {releaseMonthMutation.isPending ? 'Releasing…' : 'Release All (Approved)'}
+              </button>
+            </div>
           )}
         </div>
       </div>

@@ -137,7 +137,7 @@ export const lateLoginApi = {
   create: (data) => api.post('/attendance/late-login', data),
   cancel: (id) => api.patch(`/attendance/late-login/${id}/cancel`),
   approve: (id) => api.patch(`/attendance/late-login/${id}/approve`),   // HR/Admin: approve a 3rd (pending) permission
-  reject: (id) => api.patch(`/attendance/late-login/${id}/reject`),     // HR/Admin: reject a 3rd (pending) permission
+  reject: (id, data) => api.patch(`/attendance/late-login/${id}/reject`, data),     // HR/Admin: reject a pending permission ({ reason })
   export: (params) => api.get('/attendance/late-login/export', { params, responseType: 'blob' }),
 };
 

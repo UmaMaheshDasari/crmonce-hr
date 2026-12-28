@@ -18,6 +18,7 @@ import HolidaysPage from './modules/attendance/HolidaysPage';
 import LeavePage from './modules/attendance/LeavePage';
 import CompOffPage from './modules/attendance/CompOffPage';
 import LateLoginPage from './modules/attendance/LateLoginPage';
+import EarlyLogoutRequestsPage from './modules/attendance/EarlyLogoutRequestsPage';
 import LeaveOpeningBalancePage from './modules/attendance/LeaveOpeningBalancePage';
 import ShiftHistoryPage from './modules/attendance/ShiftHistoryPage';
 import HistoricalAttendancePage from './modules/attendance/HistoricalAttendancePage';
@@ -92,6 +93,7 @@ function AppRoutes() {
         <Route path="historical-attendance" element={<ProtectedRoute roles={['super_admin','hr_manager']}><HistoricalAttendancePage /></ProtectedRoute>} />
         <Route path="attendance-requests" element={<AttendanceRequestsPage />} />
         <Route path="early-logout" element={<LateLoginPage requestType="early_logout" />} />
+        <Route path="early-logout-requests" element={<ProtectedRoute roles={['super_admin','hr_manager']}><EarlyLogoutRequestsPage /></ProtectedRoute>} />
         <Route path="historical-attendance-requests" element={<HistoricalAttendanceRequestsPage />} />
         <Route path="holidays" element={<HolidaysPage />} />
         <Route path="leave" element={<LeavePage />} />
