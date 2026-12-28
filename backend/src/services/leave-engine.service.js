@@ -297,6 +297,13 @@ async function carryForwardExists(employeeId, year) {
   } catch { return false; }   // table not provisioned / read failed → treat as "not yet" (guard is best-effort)
 }
 
+/** The calendar year of an employee's joining date, or null when it is missing/unparseable.
+ *  Date-only slice (YYYY) so it is timezone-safe regardless of the stored ISO format. */
+function joiningYearOf(emp) {
+  const y = Number(String(emp?.hr_joiningdate || '').slice(0, 4));
+  return Number.isInteger(y) && y > 1900 ? y : null;
+}
+
 /**
  * Year-end Casual Leave carry-forward for ALL active employees:
  *   carry = MIN(clamp0(prev-year CL remaining), casualCarryForwardMax)   [default max 5]
@@ -304,6 +311,12 @@ async function carryForwardExists(employeeId, year) {
  * toYear-01-01, which raises next year's CL entitlement (12 + carry) via
  * adjustmentsByCategory. IDEMPOTENT: an employee who already has a carry_forward row
  * for toYear is skipped, so running twice never adds days twice. Never throws.
+ *
+ * NEW-JOINER EXCLUSION: carry forward ONLY for an employee with a verifiable joining date
+ * STRICTLY BEFORE the from-year (i.e. a complete prior year). Two reasons disqualify a carry:
+ *   • joining date in the from-year or later  → partial first year     (skippedNewJoiners)
+ *   • missing / unparseable hr_joiningdate     → cannot confirm a full prior year (skippedNoJoinDate)
+ * Both are reported separately in the result so HR can see (and fix) missing-date cases.
  */
 async function rollCasualLeaveForward({ fromYear, toYear, createdBy = 'Year-End Rollover', employees } = {}) {
   const fy = Number(fromYear);
@@ -315,19 +328,26 @@ async function rollCasualLeaveForward({ fromYear, toYear, createdBy = 'Year-End 
   let emps = employees;
   if (!emps) {
     try {
-      const { data } = await d365.getList(EMP, {
+      // hr_joiningdate via optionalSelect so the read still succeeds (and degrades to
+      // "carry as before") on an org where the column is not provisioned.
+      const { data } = await d365.getListOptional(EMP, {
         select: 'hr_hremployeeid,hr_hremployee1',
+        optionalSelect: 'hr_joiningdate',
         filter: `hr_status eq ${toValue('hr_employee_status', 'active')}`,
         top: 5000,
       });
       emps = data || [];
-    } catch (e) { global.logger?.error?.(`[leave-carryforward] employee read failed: ${e.message}`); return { fromYear: fy, toYear: ty, max, processed: 0, carried: 0, skipped: 0, totalDays: 0 }; }
+    } catch (e) { global.logger?.error?.(`[leave-carryforward] employee read failed: ${e.message}`); return { fromYear: fy, toYear: ty, max, processed: 0, carried: 0, skipped: 0, skippedNewJoiners: 0, skippedNoJoinDate: 0, totalDays: 0 }; }
   }
 
-  let carried = 0, skipped = 0, totalDays = 0;
+  let carried = 0, skipped = 0, skippedNewJoiners = 0, skippedNoJoinDate = 0, totalDays = 0;
   for (const emp of emps) {
     const id = emp.hr_hremployeeid;
     if (!id) continue;
+    // Carry forward ONLY with a verifiable joining date STRICTLY BEFORE the from-year.
+    const jy = joiningYearOf(emp);
+    if (!jy) { skippedNoJoinDate++; continue; }                    // no verifiable joining date → do not carry
+    if (jy >= fy) { skippedNewJoiners++; continue; }               // joined in/after the from-year → partial first year
     try {
       if (await carryForwardExists(id, ty)) { skipped++; continue; }          // already processed → idempotent
       const bal = await getBalance(id, fy);
@@ -341,14 +361,14 @@ async function rollCasualLeaveForward({ fromYear, toYear, createdBy = 'Year-End 
       carried++; totalDays = r2(totalDays + days);
     } catch (e) { global.logger?.warn?.(`[leave-carryforward] ${id} failed: ${e.message}`); }
   }
-  global.logger?.info?.(`[leave-carryforward] ${fy}→${ty}: processed ${emps.length}, carried ${carried}, skipped(existing) ${skipped}, days ${totalDays}`);
-  return { fromYear: fy, toYear: ty, max, processed: emps.length, carried, skipped, totalDays };
+  global.logger?.info?.(`[leave-carryforward] ${fy}→${ty}: processed ${emps.length}, carried ${carried}, skipped(existing) ${skipped}, skipped(new-joiner) ${skippedNewJoiners}, skipped(no-join-date) ${skippedNoJoinDate}, days ${totalDays}`);
+  return { fromYear: fy, toYear: ty, max, processed: emps.length, carried, skipped, skippedNewJoiners, skippedNoJoinDate, totalDays };
 }
 
 module.exports = {
   // pure
   categoryOfType, normalizeLeaves, normalizeLedger, adjustmentsByCategory,
-  computeBalance, computeMonthSplit, casualCarryForward, CASUAL_CARRY_FORWARD_MAX,
+  computeBalance, computeMonthSplit, casualCarryForward, CASUAL_CARRY_FORWARD_MAX, joiningYearOf,
   // async
   getBalance, splitMonthLeave, pendingMonthDays, addLedgerEntry, readLedger,
   carryForwardExists, rollCasualLeaveForward,

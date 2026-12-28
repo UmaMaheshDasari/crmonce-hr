@@ -70,7 +70,7 @@ function stub({ medCertRequired = false, docOwner = USER } = {}) {
   requestNotify.emailApplyAcknowledgement = () => {};
   requestNotify.isPlaceholderEmail = () => false;
   d365.getByIdOptional = async (entity, id) => {
-    if (entity === EMP) return { hr_hremployeeid: id, hr_status: toValue('hr_employee_status', 'active') };   // active-employee guard
+    if (entity === EMP) return { hr_hremployeeid: id, hr_status: toValue('hr_employee_status', 'active'), hr_joiningdate: '2020-01-01' };   // active-employee + joining-date guard (existing employee)
     if (entity === DOC) return { hr_hrdocumentid: id, _hr_hremployee_value: docOwner };                       // proof ownership
     return null;
   };
