@@ -11,7 +11,7 @@ import { BLOOD_GROUPS, upper, panRule, aadhaarRule, ifscRule, accountRule, uanRu
 
 const ROLES = ['employee', 'hr_manager', 'recruiter', 'super_admin'];
 const SHIFTS = ['Morning Shift', 'General Shift', 'Noon Shift', 'Evening Shift'];
-const DESIGNATIONS = ['Employee', 'Senior Employee', 'Team Lead', 'Manager', 'HR', 'Admin'];
+const DESIGNATIONS = ['Trainee', 'Intern', 'Jr Developer', 'Sr Developer', 'Team Lead', 'Manager', 'HR', 'Accounts', 'Admin'];
 const EMPLOYMENT_TYPES = ['Full-time', 'Part-time', 'Contract', 'Intern', 'Probation'];
 const DEPARTMENTS = ['ADM', 'HR', 'IT', 'Finance', 'Sales', 'Marketing', 'Support'];
 
