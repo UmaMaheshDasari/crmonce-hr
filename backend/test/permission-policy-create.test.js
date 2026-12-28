@@ -200,8 +200,12 @@ test('managerDecision approve → manager_approved (counts); reject → manager_
   assert.strictEqual(updates[0].hr_managerstatus, 'approved');
 
   updates.length = 0;
-  const rj = await lateLogin.managerDecision('REC1', 'rejected', { name: 'HR One' });
+  // A rejection now REQUIRES a reason (shown to the employee).
+  await assert.rejects(() => lateLogin.managerDecision('REC1', 'rejected', { name: 'HR One' }), (e) => e.status === 400);
+  const rj = await lateLogin.managerDecision('REC1', 'rejected', { name: 'HR One' }, { reason: 'Insufficient notice' });
   assert.strictEqual(rj.status, 'manager_rejected');
+  assert.strictEqual(updates[0].hr_managerstatus, 'rejected');
+  assert.ok(String(updates[0].hr_remarks || '').includes('Insufficient notice'), 'reason persisted to remarks');
   assert.strictEqual(require('../src/services/permission-policy.service').isQualifying('manager_rejected'), false);
 });
 

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { XMarkIcon } from '@heroicons/react/24/outline';
 import Button from './Button';
 
@@ -6,6 +6,9 @@ import Button from './Button';
 // `onConfirm(reason)` is called with the trimmed reason; the host owns the mutation.
 export default function RejectReasonModal({ open, title = 'Reject Request', subtitle, loading = false, onConfirm, onClose }) {
   const [reason, setReason] = useState('');
+  // The modal stays mounted (open is toggled), so clear any prior text each time it opens —
+  // otherwise a reason typed for one request would carry over to the next rejection.
+  useEffect(() => { if (open) setReason(''); }, [open]);
   if (!open) return null;
   const trimmed = reason.trim();
   return (
