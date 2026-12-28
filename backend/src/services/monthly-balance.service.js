@@ -155,41 +155,46 @@ async function buildMonthlyBalance({ employeeId, year, month } = {}) {
       const ds = String(a.hr_attendancedate || '').slice(0, 10);
       const h = Number(a.hr_adjustmenthours) || 0;
       if (!ds || !(h > 0)) continue;
-      const cur = adjMap.get(ds) || { adj: 0, el: 0 };
+      const cur = adjMap.get(ds) || { adj: 0, el: 0, late: 0 };
       if (a.hr_punchtype === 'early_logout') cur.el = round2(cur.el + h);
       else cur.adj = round2(cur.adj + h);
       adjMap.set(ds, cur);
     }
   } catch { /* table/column not provisioned yet → no adjustments */ }
 
-  // (b) CURRENT Early-Logout path (hr_latelogins, hr_requesttype='early_logout'). This is where
-  //     the self-service Early Logout feature actually stores requests — the legacy path above
-  //     never sees them. An APPROVED early-logout (auto_approved / manager_approved) reduces its
-  //     day's required hours by the GRANTED time (shift end − requested logout), so the excused
-  //     hours become poolable (§Scenario 1) instead of a firm half-day shortage (§Scenario 2) —
-  //     i.e. an approved early logout is covered by the month's surplus, never salary-deducted.
-  //     Granted minutes + per-type cap come from the SAME helpers the overtime deduction uses
-  //     (permissionMinutes / maxMinutesFor / deductsOvertime), so the two can never drift.
+  // (b) CURRENT self-service permission path (hr_latelogins, hr_requesttype 'early_logout' or
+  //     'late_login'). This is where the Late Login / Early Logout features actually store their
+  //     requests — the legacy path above never sees them. An APPROVED permission (auto_approved /
+  //     manager_approved) reduces its day's required hours by the GRANTED time:
+  //       • early_logout → shift END − requested logout
+  //       • late_login  → requested login − shift START
+  //     so the excused hours become poolable (§Scenario 1) instead of a firm half-day shortage
+  //     (§Scenario 2) — i.e. an approved Late Login / Early Logout is covered by the month's
+  //     surplus and never salary-deducted (both types, one consistent rule). Granted minutes +
+  //     per-type cap (Late Login 2h, Early Logout 4h) come from the SAME helpers the overtime
+  //     deduction uses (permissionMinutes / maxMinutesFor / deductsOvertime), so the two never drift.
   try {
     const ll = require('./late-login.service');
     const LATE = d365.constructor.entities.lateLogin;
     const { data: els } = await d365.getListOptional(LATE, {
       select: 'hr_date,hr_expectedtime,hr_actualtime,hr_status', optionalSelect: 'hr_requesttype',
-      filter: `hr_employeeid eq '${employeeId}' and hr_requesttype eq 'early_logout' and hr_date ge ${from} and hr_date le ${capTo}`,
+      filter: `hr_employeeid eq '${employeeId}' and (hr_requesttype eq 'early_logout' or hr_requesttype eq 'late_login') and hr_date ge ${from} and hr_date le ${capTo}`,
     });
     for (const r of (els || [])) {
       if (!ll.deductsOvertime(r)) continue;   // ONLY approved records (auto/manager approved)
       const ds = String(r.hr_date || '').slice(0, 10);
       if (!ds) continue;
-      const mins = ll.permissionMinutes({ requestType: 'early_logout', ref: r.hr_expectedtime, time: r.hr_actualtime });
+      const requestType = String(r.hr_requesttype || 'late_login');
+      const mins = ll.permissionMinutes({ requestType, ref: r.hr_expectedtime, time: r.hr_actualtime });
       if (!(mins > 0)) continue;
-      const h = round2(Math.min(mins, ll.maxMinutesFor('early_logout')) / 60);   // capped at 4h
+      const h = round2(Math.min(mins, ll.maxMinutesFor(requestType)) / 60);   // capped (2h late / 4h early)
       if (!(h > 0)) continue;
-      const cur = adjMap.get(ds) || { adj: 0, el: 0 };
-      cur.el = round2(cur.el + h);
+      const cur = adjMap.get(ds) || { adj: 0, el: 0, late: 0 };
+      if (requestType === 'early_logout') cur.el = round2(cur.el + h);
+      else cur.late = round2(cur.late + h);
       adjMap.set(ds, cur);
     }
-  } catch { /* table/column not provisioned or helper unavailable → no early-logout reduction */ }
+  } catch { /* table/column not provisioned or helper unavailable → no permission reduction */ }
 
   const firstDate = await firstAttendanceDate(employeeId);
   let effFrom = firstDate && firstDate > from ? firstDate : from;   // clamp to first punch
@@ -214,7 +219,7 @@ async function buildMonthlyBalance({ employeeId, year, month } = {}) {
   // are a FIRM shortage, never OT-poolable (§Scenario 2). Covers the <5h band and the 5–7h band.
   // Tracked separately (like incomplete) so they are not double-counted.
   let halfDayFirmDays = 0, halfDayFirmWorkedHours = 0, halfDayFirmShortageHours = 0;
-  let approvedHourAdjustmentHours = 0, approvedEarlyLogoutHours = 0;   // breakdown of the reduction (display)
+  let approvedHourAdjustmentHours = 0, approvedEarlyLogoutHours = 0, approvedLateLoginHours = 0;   // breakdown of the reduction (display)
   const end = new Date(`${capTo}T00:00:00Z`);
   for (let d = new Date(`${effFrom}T00:00:00Z`); d <= end; d.setUTCDate(d.getUTCDate() + 1)) {
     const ds = `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`;
@@ -250,8 +255,8 @@ async function buildMonthlyBalance({ employeeId, year, month } = {}) {
       // An approved HOUR ADJUSTMENT reduces THIS day's required hours (capped at a full
       // day) — applied on attended days only, so it is never double-counted with leave
       // (already 0 required) or absent (separate LOP).
-      const cur = adjMap.get(ds) || { adj: 0, el: 0 };
-      const combined = Math.min(round2(cur.adj + cur.el), fd);   // total reduction for the day, capped
+      const cur = adjMap.get(ds) || { adj: 0, el: 0, late: 0 };
+      const combined = Math.min(round2(cur.adj + cur.el + cur.late), fd);   // total reduction for the day, capped
       const requiredForDay = Math.max(0, round2(fd - combined));  // this day's required hours after any approved reduction
 
       // MISSING-PUNCH (incomplete) day — handled OUTSIDE the OT pool. Its confirmed hours offset
@@ -275,8 +280,8 @@ async function buildMonthlyBalance({ employeeId, year, month } = {}) {
       // pool can NEVER absorb — pulled out of the poolable totals so the same hours are never both
       // pooled and firm-deducted (safeguards 7 & 8). This covers BOTH the below-half-day-threshold
       // band (<5h → employee must apply Half-Day leave) AND the 5–7h band (must apply Late Login /
-      // Early Logout): only an approved Early-Logout/Hour-Adjustment (combined>0) keeps a short day
-      // poolable; a Late Login is information-only and never waives the firm deduction.
+      // Early Logout): only an approved permission (combined>0, from an approved Late Login,
+      // Early Logout or Hour-Adjustment) keeps a short day poolable; with none, the day is firm.
       if (worked.status === 'half_day' && combined === 0) {
         const confirmed = num(worked.effectiveHours);
         halfDays++;                                                  // DISPLAY count unchanged
@@ -290,6 +295,7 @@ async function buildMonthlyBalance({ employeeId, year, month } = {}) {
         approvedAdjustmentHours = round2(approvedAdjustmentHours + combined);   // feeds Final Required
         approvedHourAdjustmentHours = round2(approvedHourAdjustmentHours + cur.adj);
         approvedEarlyLogoutHours = round2(approvedEarlyLogoutHours + cur.el);
+        approvedLateLoginHours = round2(approvedLateLoginHours + cur.late);
         adjustedDays++;
       }
       if (worked.status === 'present') { presentDays++; presentWorkedHours += num(worked.effectiveHours); }
@@ -314,6 +320,7 @@ async function buildMonthlyBalance({ employeeId, year, month } = {}) {
     absentDays, approvedLeaveDays, adjustedDays,
     approvedHourAdjustmentHours: round2(approvedHourAdjustmentHours),
     approvedEarlyLogoutHours: round2(approvedEarlyLogoutHours),
+    approvedLateLoginHours: round2(approvedLateLoginHours),
     ...summary,   // baseRequiredHours, approvedLeaveHours, approvedAdjustmentHours (total), finalRequiredHours, totalWorkedHours, monthlyDifference, shortageHours
   };
 }

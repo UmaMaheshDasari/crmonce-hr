@@ -321,7 +321,7 @@ test('buildMonthlyBalance: 1h hour-adjustment + 2h early logout → 3h off requi
 //    This is where the self-service Early Logout feature actually stores requests — the legacy
 //    Attendance-Request path above never sees them. Granted hours = shift end − requested logout. ──
 test('buildMonthlyBalance: APPROVED early logout from hr_latelogins (manager_approved) → reduces required, no deduction', async () => {
-  const r = await runEarlyLogoutCase([{ hr_date: '2026-08-25', hr_expectedtime: '18:00', hr_actualtime: '15:00', hr_status: 'manager_approved' }]);
+  const r = await runEarlyLogoutCase([{ hr_date: '2026-08-25', hr_requesttype: 'early_logout', hr_expectedtime: '18:00', hr_actualtime: '15:00', hr_status: 'manager_approved' }]);
   assert.equal(r.approvedEarlyLogoutHours, 3);    // 18:00 − 15:00 = 3h granted
   assert.equal(r.approvedAdjustmentHours, 3);     // feeds Final Required
   assert.equal(r.finalRequiredHours, 6);          // 9 − 3
@@ -331,21 +331,60 @@ test('buildMonthlyBalance: APPROVED early logout from hr_latelogins (manager_app
 });
 
 test('buildMonthlyBalance: AUTO-approved early logout from hr_latelogins also excuses the day', async () => {
-  const r = await runEarlyLogoutCase([{ hr_date: '2026-08-25', hr_expectedtime: '18:00', hr_actualtime: '15:00', hr_status: 'auto_approved' }]);
+  const r = await runEarlyLogoutCase([{ hr_date: '2026-08-25', hr_requesttype: 'early_logout', hr_expectedtime: '18:00', hr_actualtime: '15:00', hr_status: 'auto_approved' }]);
   assert.equal(r.approvedEarlyLogoutHours, 3);
   assert.equal(r.shortageHours, 0);
 });
 
 test('buildMonthlyBalance: early logout from hr_latelogins is capped at the 4h policy maximum', async () => {
-  const r = await runEarlyLogoutCase([{ hr_date: '2026-08-25', hr_expectedtime: '18:00', hr_actualtime: '13:00', hr_status: 'manager_approved' }]);
+  const r = await runEarlyLogoutCase([{ hr_date: '2026-08-25', hr_requesttype: 'early_logout', hr_expectedtime: '18:00', hr_actualtime: '13:00', hr_status: 'manager_approved' }]);
   // 18:00 − 13:00 = 5h early, capped at the Early Logout maximum (4h).
   assert.equal(r.approvedEarlyLogoutHours, 4);
   assert.equal(r.finalRequiredHours, 5);          // 9 − 4
 });
 
 test('buildMonthlyBalance: PENDING/REJECTED early logout in hr_latelogins does NOT reduce required → firm shortage stands', async () => {
-  const r = await runEarlyLogoutCase([{ hr_date: '2026-08-25', hr_expectedtime: '18:00', hr_actualtime: '15:00', hr_status: 'manager_pending' }]);
+  const r = await runEarlyLogoutCase([{ hr_date: '2026-08-25', hr_requesttype: 'early_logout', hr_expectedtime: '18:00', hr_actualtime: '15:00', hr_status: 'manager_pending' }]);
   assert.equal(r.approvedEarlyLogoutHours, 0);    // not approved → not counted
   assert.equal(r.halfDayFirmDays, 1);             // 6h49m (<7h), no approved permission → firm
   assert.equal(r.shortageHours, 2.19);            // 9 − 6.81 firm shortage stands
+});
+
+// ── LATE LOGIN from hr_latelogins (hr_requesttype='late_login'). An approved Late Login now ALSO
+//    excuses its day (full excuse, same rule as Early Logout): granted = requested login − shift
+//    start, capped at the 2h Late Login maximum. ──
+test('buildMonthlyBalance: APPROVED late login from hr_latelogins reduces required (poolable, not firm)', async () => {
+  const r = await runEarlyLogoutCase([{ hr_date: '2026-08-25', hr_requesttype: 'late_login', hr_expectedtime: '09:00', hr_actualtime: '11:00', hr_status: 'manager_approved' }]);
+  assert.equal(r.approvedLateLoginHours, 2);      // 11:00 − 09:00 = 2h granted
+  assert.equal(r.approvedEarlyLogoutHours, 0);
+  assert.equal(r.approvedAdjustmentHours, 2);     // feeds Final Required
+  assert.equal(r.finalRequiredHours, 7);          // 9 − 2
+  assert.equal(r.halfDayFirmDays, 0);             // the short day is now POOLABLE, not firm
+  assert.equal(r.shortageHours, 0.19);            // 6.81 worked − 7 required (small pooled deficit; covered by month surplus)
+});
+
+test('buildMonthlyBalance: late login from hr_latelogins is capped at the 2h policy maximum', async () => {
+  const r = await runEarlyLogoutCase([{ hr_date: '2026-08-25', hr_requesttype: 'late_login', hr_expectedtime: '09:00', hr_actualtime: '14:00', hr_status: 'manager_approved' }]);
+  // 14:00 − 09:00 = 5h late, capped at the Late Login maximum (2h).
+  assert.equal(r.approvedLateLoginHours, 2);
+  assert.equal(r.finalRequiredHours, 7);          // 9 − 2
+});
+
+test('buildMonthlyBalance: PENDING late login does NOT reduce required → firm shortage stands', async () => {
+  const r = await runEarlyLogoutCase([{ hr_date: '2026-08-25', hr_requesttype: 'late_login', hr_expectedtime: '09:00', hr_actualtime: '11:00', hr_status: 'manager_pending' }]);
+  assert.equal(r.approvedLateLoginHours, 0);      // not approved → not counted
+  assert.equal(r.halfDayFirmDays, 1);             // no approved permission → firm
+  assert.equal(r.shortageHours, 2.19);            // 9 − 6.81 firm shortage stands
+});
+
+test('buildMonthlyBalance: late login + early logout on the same day both excuse (combined, capped at fd)', async () => {
+  const r = await runEarlyLogoutCase([
+    { hr_date: '2026-08-25', hr_requesttype: 'late_login', hr_expectedtime: '09:00', hr_actualtime: '10:00', hr_status: 'manager_approved' },   // 1h
+    { hr_date: '2026-08-25', hr_requesttype: 'early_logout', hr_expectedtime: '18:00', hr_actualtime: '16:00', hr_status: 'manager_approved' },  // 2h
+  ]);
+  assert.equal(r.approvedLateLoginHours, 1);
+  assert.equal(r.approvedEarlyLogoutHours, 2);
+  assert.equal(r.approvedAdjustmentHours, 3);     // 1 + 2 both reduce required
+  assert.equal(r.finalRequiredHours, 6);          // 9 − 3
+  assert.equal(r.shortageHours, 0);               // 6.81 − 6 → +0.81, no shortage
 });

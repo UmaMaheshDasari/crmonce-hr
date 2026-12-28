@@ -94,6 +94,9 @@ export default function MonthlyBalanceCard({ employeeId }) {
             {Number(data?.approvedEarlyLogoutHours) > 0 && (
               <Stat label="Approved Early Logout" value={hrs(data?.approvedEarlyLogoutHours)} tone="text-violet-700" />
             )}
+            {Number(data?.approvedLateLoginHours) > 0 && (
+              <Stat label="Approved Late Login" value={hrs(data?.approvedLateLoginHours)} tone="text-violet-700" />
+            )}
           </div>
           <div className="mt-2.5"><Band label="Final Required" value={hrs(data?.finalRequiredHours)} tone="indigo" /></div>
 
@@ -115,6 +118,11 @@ export default function MonthlyBalanceCard({ employeeId }) {
             <Stat label="Hourly Rate" value={<SensitiveAmount value={data?.hourlyRate} label="hourly rate" />} />
             <Stat label="Salary Deduction" value={<SensitiveAmount value={data?.salaryDeduction} label="salary deduction" />} tone={data?.salaryDeduction > 0 ? 'text-red-600' : 'text-gray-900'} />
           </div>
+          {(Number(data?.approvedLateLoginHours) > 0 || Number(data?.approvedEarlyLogoutHours) > 0) && (
+            <p className="text-[11px] text-violet-600 mt-2.5">
+              Approved Late Login / Early Logout excused {hrs(Number(data?.approvedLateLoginHours || 0) + Number(data?.approvedEarlyLogoutHours || 0))} of short hours — covered by this month's hours, not salary-deducted.
+            </p>
+          )}
           {data?.absentDays > 0 && (
             <p className="text-[11px] text-red-500 mt-2.5">{data.absentDays} absent day(s) — handled separately as LOP (not part of the hourly shortage).</p>
           )}
@@ -126,7 +134,7 @@ export default function MonthlyBalanceCard({ employeeId }) {
               <ChevronDownIcon className="w-4 h-4 transition-transform group-open:rotate-180" />
             </summary>
             <p className="text-[11px] text-gray-500 leading-relaxed mt-2">
-              Monthly hours are calculated independently. Working days × 9 hours gives the base required hours. Approved leave, HR-approved hour adjustments, and approved early logouts reduce the required hours for the days they apply to (none of these is a salary deduction, and actual worked hours are never changed). Present and half-day hours use actual punch hours. The monthly difference is Total Worked Hours − Final Required Hours; a surplus on one day offsets a shortage on another within the same month. Positive hours do not carry forward. Only a negative monthly balance is deducted, using the employee's hourly rate. Absent days are handled separately as LOP.
+              Monthly hours are calculated independently. Working days × 9 hours gives the base required hours. Approved leave, HR-approved hour adjustments, and approved Late Login / Early Logout permissions reduce the required hours for the days they apply to (none of these is a salary deduction, and actual worked hours are never changed). Present and half-day hours use actual punch hours. The monthly difference is Total Worked Hours − Final Required Hours; a surplus on one day offsets a shortage on another within the same month. Positive hours do not carry forward. Only a negative monthly balance is deducted, using the employee's hourly rate. Absent days are handled separately as LOP.
             </p>
           </details>
         </>
