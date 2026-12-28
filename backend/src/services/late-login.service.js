@@ -811,7 +811,7 @@ async function notifyPolicyOutcome({ employeeId, name, label, requestType, date,
     const send = (keyDate, to, cc, type, subject, body) => ledger.sendOnce({
       employeeId, date: keyDate, type, to, from: hrSender(),   // §E: ALL Late Login mail FROM HR, CC info@
       cc: mergeCc([cc, infoSender()], { excludeTo: [to], from: hrSender() }),   // keep any HR/admin/manager CC + add info@
-      subject, html: `<p>Dear ${esc(name || 'Employee')},</p>${body}${footer}`, entity: 'attendance',
+      subject, html: `<p>Dear ${T._esc(name || 'Employee')},</p>${body}${footer}`, entity: 'attendance',
     }).catch((e) => global.logger?.warn?.(`[late-login] email (${type}) failed: ${e.message}`));
 
     if (!stage) {
@@ -903,8 +903,8 @@ async function managerDecision(id, decision, by, { reason } = {}) {
     if (to && notif?.sendEmail) {
       const msg = decision === 'approved'
         ? `Your ${label} on ${time.fmtDate(row.hr_date)} has been approved by ${by?.name || 'your manager'}.`
-        : `Your ${label} on ${time.fmtDate(row.hr_date)} has been rejected by ${by?.name || 'your manager'}.<br/>Reason: ${esc(rejectReason)}`;
-      try { await notif.sendEmail(to, `${label} ${decision === 'approved' ? 'Approved' : 'Rejected'} (${time.fmtDate(row.hr_date)})`, `<p>Dear ${esc(row.hr_employeename || 'Employee')},</p><p>${msg}</p>`, { from: hrSender(), cc: mergeCc([infoSender()], { excludeTo: [to], from: hrSender() }), meta: { type: 'permission_policy' } }); } catch (_) {}
+        : `Your ${label} on ${time.fmtDate(row.hr_date)} has been rejected by ${by?.name || 'your manager'}.<br/>Reason: ${T._esc(rejectReason)}`;
+      try { await notif.sendEmail(to, `${label} ${decision === 'approved' ? 'Approved' : 'Rejected'} (${time.fmtDate(row.hr_date)})`, `<p>Dear ${T._esc(row.hr_employeename || 'Employee')},</p><p>${msg}</p>`, { from: hrSender(), cc: mergeCc([infoSender()], { excludeTo: [to], from: hrSender() }), meta: { type: 'permission_policy' } }); } catch (_) {}
     }
   })().catch(() => {});
   return shape({ ...row, ...patch });
