@@ -741,6 +741,21 @@ router.get('/summary/monthly', requireAnyPermission('attendance.view'), async (r
       overtimeHours += c.overtimeHours;
     }
 
+    // APPROVED Late Login / Early Logout time comes off the month's overtime.
+    // Only granted permissions deduct — see overtimeDeductionHours() for why
+    // pending, rejected and cl_deducted records are each excluded. A read
+    // failure must not zero the month's OT silently, so it surfaces as 0
+    // deduction (gross OT) rather than a 500.
+    let otDeduction = 0;
+    try {
+      const perms = await lateLoginService.list({ employeeId: targetId, from, to });
+      otDeduction = lateLoginService.overtimeDeductionHours(perms, { from, to });
+    } catch (e) {
+      global.logger?.warn?.('[attendance] permission OT deduction unavailable: ' + e.message);
+    }
+    const grossOvertime = Math.round(overtimeHours * 100) / 100;
+    const netOvertime = Math.max(0, Math.round((grossOvertime - otDeduction) * 100) / 100);
+
     const { data: leaves } = await d365.getList(d365.constructor.entities.leave, {
       select: 'hr_days,hr_fromdate,hr_todate,hr_status',
       filter: `_hr_hremployee_value eq '${targetId}' and hr_status eq ${toValue('hr_leave_status', 'approved')}`,
@@ -769,7 +784,9 @@ router.get('/summary/monthly', requireAnyPermission('attendance.view'), async (r
       presentDays: present, halfDays: halfDay, incompleteDays: incomplete, attendedDays: attended,
       leaveDays, absentDays,
       lateCount, earlyExitCount: earlyCount,
-      overtimeHours: Math.round(overtimeHours * 100) / 100,
+      overtimeHours: netOvertime,
+      grossOvertimeHours: grossOvertime,
+      otDeductionHours: otDeduction,
     });
   } catch (err) { next(err); }
 });
@@ -945,6 +962,23 @@ async function buildRangeSummary(from, to, { targetId, department, designation }
   const nowMin = istNowMinutes();
   const graceMin = await resolveAbsentGrace();
   const todayInRange = capTo >= today;
+
+  // APPROVED Late Login / Early Logout time, grouped per employee, to come off
+  // each one's overtime for this range. Only granted permissions deduct — see
+  // overtimeDeductionHours(). A read failure leaves every deduction at 0 (gross
+  // OT) rather than failing the whole range summary, which also feeds the export.
+  const permsByEmp = {};
+  try {
+    const perms = await lateLoginService.list(targetId ? { employeeId: targetId, from, to } : { from, to });
+    for (const p of perms || []) {
+      const key = p.employeeId;
+      if (!key) continue;
+      (permsByEmp[key] = permsByEmp[key] || []).push(p);
+    }
+  } catch (e) {
+    global.logger?.warn?.('[attendance] permission OT deduction unavailable: ' + e.message);
+  }
+
   const perEmployee = scope.map(e => {
     const recordSet = recordDatesByEmp[e.hr_hremployeeid] || new Set();
     const leaveMap = leaveInfoByEmp.get(e.hr_hremployeeid) || new Map();   // date → {type,status}
@@ -971,6 +1005,12 @@ async function buildRangeSummary(from, to, { targetId, department, designation }
     // Approved leave working-day equivalent for the FULL selected month (half-day aware,
     // weekend/holiday-excluded, overlap-deduped, month-clipped). Drives Salary Working Days.
     const approvedLeaveDays = approvedLeaveDaysWeighted(approvedLeavesByEmp[e.hr_hremployeeid] || [], from, to);
+    // Net this employee's overtime against the permission time they were granted
+    // over the range. Gross is kept so payroll can show the deduction, not just
+    // its result; net floors at 0 so a heavy month never reads as negative OT.
+    summary.grossOvertimeHours = summary.overtimeHours;
+    summary.otDeductionHours = lateLoginService.overtimeDeductionHours(permsByEmp[e.hr_hremployeeid] || [], { from, to });
+    summary.overtimeHours = Math.max(0, Math.round((summary.grossOvertimeHours - summary.otDeductionHours) * 100) / 100);
     return { emp: e, approvedDays, pendingDays, approvedLeaveDays, working, firstDate, summary, leaveMap, recordSet };
   });
 
@@ -979,8 +1019,9 @@ async function buildRangeSummary(from, to, { targetId, department, designation }
     t.attended += p.summary.attended; t.absent += p.summary.absent;
     t.leaveApproved += p.approvedDays; t.leavePending += p.pendingDays;
     t.effectiveHours += p.summary.effectiveHours; t.overtimeHours += p.summary.overtimeHours;
+    t.grossOvertimeHours += (p.summary.grossOvertimeHours || 0); t.otDeductionHours += (p.summary.otDeductionHours || 0);
     return t;
-  }, { present: 0, half: 0, halfCount: 0, incomplete: 0, inProgress: 0, attended: 0, absent: 0, leaveApproved: 0, leavePending: 0, effectiveHours: 0, overtimeHours: 0, employees: perEmployee.length });
+  }, { present: 0, half: 0, halfCount: 0, incomplete: 0, inProgress: 0, attended: 0, absent: 0, leaveApproved: 0, leavePending: 0, effectiveHours: 0, overtimeHours: 0, grossOvertimeHours: 0, otDeductionHours: 0, employees: perEmployee.length });
   totals.leave = totals.leaveApproved;                       // back-compat: "Leave" column = approved working days
   totals.leaveApplied = totals.leaveApproved + totals.leavePending;
 
