@@ -403,8 +403,10 @@ router.get('/summary/monthly', requirePermission('attendance:read'), async (req,
     });
     const shift = await getEmployeeShift(targetId);
     let present = 0, halfDay = 0, incomplete = 0, attended = 0, lateCount = 0, earlyCount = 0, overtimeHours = 0;
+    const monthSessions = [];
     for (const r of (recs || [])) {
       const c = computeSession(punchesFromRecord(r), shift);
+      monthSessions.push(c);
       if ((c.count || 0) > 0) attended++;             // any punch → NOT absent
       if (c.status === 'present') present++;
       else if (c.status === 'half_day') halfDay++;
@@ -413,6 +415,12 @@ router.get('/summary/monthly', requirePermission('attendance:read'), async (req,
       if (c.earlyDepartureMin > 0) earlyCount++;
       overtimeHours += c.overtimeHours;
     }
+    // Late arrival and early departure come off the month's overtime — same
+    // helper summarizeEmployee() uses, so the monthly card and the range
+    // endpoints (/stats, /export, /weekly) can never disagree.
+    const otDeduction = otDeductionHours(monthSessions);
+    const grossOvertime = Math.round(overtimeHours * 100) / 100;
+    const netOvertime = Math.max(0, Math.round((grossOvertime - otDeduction) * 100) / 100);
 
     const { data: leaves } = await d365.getList(d365.constructor.entities.leave, {
       select: 'hr_days,hr_fromdate,hr_status',
@@ -442,7 +450,9 @@ router.get('/summary/monthly', requirePermission('attendance:read'), async (req,
       presentDays: present, halfDays: halfDay, incompleteDays: incomplete, attendedDays: attended,
       leaveDays, absentDays,
       lateCount, earlyExitCount: earlyCount,
-      overtimeHours: Math.round(overtimeHours * 100) / 100,
+      overtimeHours: netOvertime,
+      grossOvertimeHours: grossOvertime,
+      otDeductionHours: otDeduction,
     });
   } catch (err) { next(err); }
 });
@@ -476,7 +486,7 @@ router.get('/hr/overview', requireRole('super_admin', 'hr_manager'), async (req,
 });
 
 // ── Excel export: Employee Attendance Summary (default) + Daily detail ───────
-const { rangeCounts, summarizeEmployee, effectiveWorking } = require('../../services/attendance-summary.util');
+const { rangeCounts, summarizeEmployee, effectiveWorking, otDeductionHours } = require('../../services/attendance-summary.util');
 const pad2 = (n) => String(n).padStart(2, '0');
 const fmtDur = (h) => {
   const v = Number(h);
@@ -556,8 +566,9 @@ async function buildRangeSummary(from, to, { targetId, department, designation }
     t.present += p.summary.present; t.half += p.summary.half; t.incomplete += p.summary.incomplete;
     t.attended += p.summary.attended; t.absent += p.summary.absent; t.leave += p.leaveDays;
     t.effectiveHours += p.summary.effectiveHours; t.overtimeHours += p.summary.overtimeHours;
+    t.grossOvertimeHours += p.summary.grossOvertimeHours; t.otDeductionHours += p.summary.otDeductionHours;
     return t;
-  }, { present: 0, half: 0, incomplete: 0, attended: 0, absent: 0, leave: 0, effectiveHours: 0, overtimeHours: 0, employees: perEmployee.length });
+  }, { present: 0, half: 0, incomplete: 0, attended: 0, absent: 0, leave: 0, effectiveHours: 0, overtimeHours: 0, grossOvertimeHours: 0, otDeductionHours: 0, employees: perEmployee.length });
 
   return { rc, empMap, byEmp, computed, perEmployee, totals };
 }

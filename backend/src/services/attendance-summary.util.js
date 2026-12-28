@@ -38,8 +38,35 @@ function fmtDate(dateStr) {
 }
 
 /**
+ * Hours to subtract from a PERIOD's overtime: the measured late-arrival and
+ * early-departure time across that period's sessions.
+ *
+ * Both figures arrive already grace-adjusted from computeSession() — it
+ * subtracts attendance.config's lateGraceMinutes / earlyGraceMinutes before
+ * reporting them — so arriving late but inside the grace window deducts
+ * nothing, and the policy stays in one place.
+ *
+ * PERIOD-SCOPED ONLY. Do not apply this to a single-day figure. Leaving early
+ * already lowers that day's effectiveHours, and therefore that day's overtime,
+ * so netting the same deviation against one day's OT would count it twice.
+ * The per-day overtime that /my-status and /hr/overview report is a measured
+ * fact about that day and stays untouched.
+ */
+function otDeductionHours(sessions = []) {
+  let min = 0;
+  for (const c of sessions) {
+    min += (c.lateArrivalMin || 0) + (c.earlyDepartureMin || 0);
+  }
+  return round2(min / 60);
+}
+
+/**
  * @param sessions array of computeSession() results, optionally carrying { date, attendanceIssue }
  * Also returns missingPunchDetails: ["05 Jul 2026 – Missing Check Out", …] for incomplete days.
+ *
+ * `overtimeHours` is NET of otDeductionHours(); `grossOvertimeHours` is the
+ * figure before that subtraction. Both are reported so payroll can show the
+ * deduction rather than only its result.
  */
 function summarizeEmployee(sessions = [], { working = 0, leaveDays = 0 } = {}) {
   let present = 0, half = 0, incomplete = 0, attended = 0, eff = 0, brk = 0, ot = 0;
@@ -57,9 +84,14 @@ function summarizeEmployee(sessions = [], { working = 0, leaveDays = 0 } = {}) {
     ot += c.overtimeHours || 0;
   }
   const absent = Math.max(0, working - attended - (leaveDays || 0));
+  const grossOt = round2(ot);
+  const deduction = otDeductionHours(sessions);
   return {
     present, half, incomplete, attended, absent, missingPunchDetails,
-    effectiveHours: round2(eff), breakHours: round2(brk), overtimeHours: round2(ot),
+    effectiveHours: round2(eff), breakHours: round2(brk),
+    overtimeHours: Math.max(0, round2(grossOt - deduction)),
+    grossOvertimeHours: grossOt,
+    otDeductionHours: deduction,
   };
 }
 
@@ -75,4 +107,4 @@ function effectiveWorking(from, capTo, firstDate, opts = {}) {
   return rangeCounts(effFrom, capTo, opts).working;
 }
 
-module.exports = { rangeCounts, summarizeEmployee, fmtDate, effectiveWorking };
+module.exports = { rangeCounts, summarizeEmployee, fmtDate, effectiveWorking, otDeductionHours };
