@@ -434,6 +434,15 @@ function ApplyLeaveModal({ onClose, editLeave }) {
   const [form, setForm] = useState(editLeave
     ? { type: editLeave.hr_leavetype || 'Casual Leave', from: String(editLeave.hr_fromdate || '').slice(0, 10), to: String(editLeave.hr_todate || '').slice(0, 10), reason: editLeave.hr_reason || '' }
     : { type: 'Casual Leave', from: '', to: '', reason: '' });
+  // NEW-JOINER GATE (mirrors the backend): an employee may apply only for a year AFTER their
+  // joining year. A current-year joiner — or an employee with no joining date on record —
+  // cannot apply for ANY leave. Only enforced for NEW applications (editing a pending one is fine).
+  const joinYear = (() => { const y = Number(String(me?.hr_joiningdate || '').slice(0, 4)); return Number.isInteger(y) && y > 1900 ? y : null; })();
+  const applyForYear = form.from ? Number(String(form.from).slice(0, 4)) : new Date().getFullYear();
+  const newJoinerBlocked = !isEdit && !!meRes && (!joinYear || joinYear >= applyForYear);
+  const newJoinerMsg = !joinYear
+    ? 'Your joining date is not set. Please contact HR before applying for leave.'
+    : `You joined in ${joinYear}. Leave can be applied only from ${joinYear + 1}. Please contact HR for an exception.`;
   const [approverId, setApproverId] = useState('');
   const [cc, setCc] = useState([]);              // selected employee ids
   const [ccSearch, setCcSearch] = useState('');
@@ -585,6 +594,12 @@ function ApplyLeaveModal({ onClose, editLeave }) {
         </div>
 
         <div className="flex-1 overflow-y-auto overscroll-contain p-6 space-y-5">
+          {/* New-joiner gate: current-year joiner (or no joining date) cannot apply for leave */}
+          {newJoinerBlocked && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+              {newJoinerMsg}
+            </div>
+          )}
           {/* Available leave balance — allocated · used · remaining (req 2) */}
           {bal && (
             <div>
@@ -813,7 +828,7 @@ function ApplyLeaveModal({ onClose, editLeave }) {
             fullWidth
             onClick={() => mutation.mutate()}
             loading={mutation.isPending}
-            disabled={days <= 0 || !form.reason.trim() || (isEdit
+            disabled={days <= 0 || newJoinerBlocked || !form.reason.trim() || (isEdit
               ? (!form.from || !form.to || form.from > form.to)
               : (!form.from || !form.to || !approverId || form.from < earliestStr || !!exhausted || certMissing))}
           >

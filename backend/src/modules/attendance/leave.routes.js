@@ -28,6 +28,7 @@ const sickRun = require('../../services/sick-run.service');
 const { validateSickLeaveDocumentRequirement } = require('../../services/sick-leave-week.util');
 const compOffSvc = require('../../services/comp-off.service');
 const { assertEmployeeActive } = require('../../services/employee-active.guard');
+const { assertCanApplyLeave } = require('../../services/leave-eligibility.guard');
 let activity; try { activity = require('../../services/activity.service'); } catch (_) { activity = null; }
 const audit = (payload) => { try { activity?.record?.(payload); } catch (_) {} };
 
@@ -475,6 +476,11 @@ router.post('/', async (req, res, next) => {
     if (toDate < fromDate) {
       return res.status(400).json({ error: 'To date cannot be before From date.' });   // invalid range (req 5)
     }
+    // NEW-JOINER GATE: an employee may apply for leave only for a year AFTER their joining
+    // year. A current-year joiner (or an employee with no joining date on record) cannot apply
+    // for ANY leave type. Enforced server-side (authoritative); the UI mirrors it.
+    try { await assertCanApplyLeave(req.user.id, { forYear: Number(fromDate.slice(0, 4)) }); }
+    catch (e) { if (e.status === 403) return res.status(403).json({ error: e.message }); throw e; }
     const today = time.istDateStr();   // "today" in the app timezone (Asia/Kolkata)
     let maxBackdated = 30;
     try { maxBackdated = Number((await payrollSettings.getResolved()).maxBackdatedLeaveDays) || 30; } catch (_) {}
