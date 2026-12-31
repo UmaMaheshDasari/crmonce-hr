@@ -178,7 +178,13 @@ async function buildMonthlyBalance({ employeeId, year, month } = {}) {
     const LATE = d365.constructor.entities.lateLogin;
     const { data: els } = await d365.getListOptional(LATE, {
       select: 'hr_date,hr_expectedtime,hr_actualtime,hr_status', optionalSelect: 'hr_requesttype',
-      filter: `hr_employeeid eq '${employeeId}' and (hr_requesttype eq 'early_logout' or hr_requesttype eq 'late_login') and hr_date ge ${from} and hr_date le ${capTo}`,
+      // hr_latelogins.hr_date is a Dataverse STRING column (provision-late-login.js) — the bounds
+      // MUST be quoted. An unquoted literal (hr_date ge 2026-12-01) is parsed as an Edm.Date and
+      // compared to an Edm.String property → a 400 the loader re-throws → this whole block was
+      // silently swallowed by the catch below, so NO approved Early Logout / Late Login was ever
+      // read and every approved short day stayed FIRM (the "LEAVE NOT APPLIED" bug). Every other
+      // hr_latelogins date query in the codebase quotes this column; this was the lone exception.
+      filter: `hr_employeeid eq '${employeeId}' and (hr_requesttype eq 'early_logout' or hr_requesttype eq 'late_login') and hr_date ge '${from}' and hr_date le '${capTo}'`,
     });
     for (const r of (els || [])) {
       if (!ll.deductsOvertime(r)) continue;   // ONLY approved records (auto/manager approved)
