@@ -647,8 +647,10 @@ async function create({ employeeId, employeeName, date, expectedTime, actualTime
   });
   const { created, payload, decision, warning } = result;
 
-  notifyUser(employeeId, 'latelogin:submitted', { date: ds });
-  broadcast('latelogin:submitted', { employeeName: name, date: ds });
+  // Pass requestType so the bell distinguishes Early Logout from Late Login
+  // (both funnel through this single create()/event).
+  notifyUser(employeeId, 'latelogin:submitted', { date: ds, requestType });
+  broadcast('latelogin:submitted', { employeeName: name, date: ds, requestType });
   audit({ category: 'Attendance', type: 'latelogin_submitted', title: `${label} submitted`, name, meta: { date: ds, requestType, ip, status: payload.hr_status, policyEvent: decision?.n, outcome: decision?.outcome } });
 
   if (policyActive) {

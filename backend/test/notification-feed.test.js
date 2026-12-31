@@ -342,6 +342,24 @@ test('server getLabel matches the expected bell labels for representative events
   assert.doesNotThrow(() => getLabel('request:new', null), 'never throws on null payload');
 });
 
+test('request:new names the actual request type — missing_punch is NOT labelled "leave"', () => {
+  assert.equal(getLabel('request:new', { requestType: 'leave', employeeName: 'Asha' }), 'New leave request from Asha');
+  // Regression: an attendance-correction / missing-punch request used to show as a leave request.
+  assert.equal(getLabel('request:new', { requestType: 'missing_punch', employeeName: 'Asha' }), 'New attendance correction request from Asha');
+  assert.equal(getLabel('request:new', { requestType: 'late_login', employeeName: 'Asha' }), 'New Late Login request from Asha');
+  assert.equal(getLabel('request:new', { requestType: 'early_logout', employeeName: 'Asha' }), 'New Early Logout request from Asha');
+  // Unknown / missing type → neutral "request", never "leave".
+  assert.equal(getLabel('request:new', { requestType: 'future_type', employeeName: 'Asha' }), 'New request request from Asha');
+  assert.equal(getLabel('request:new', { employeeName: 'Asha' }), 'New request request from Asha');
+});
+
+test('latelogin:submitted distinguishes Early Logout from Late Login', () => {
+  assert.equal(getLabel('latelogin:submitted', { employeeName: 'Asha', date: '2026-12-01' }), 'Late Login request from Asha for 2026-12-01');
+  assert.equal(getLabel('latelogin:submitted', { requestType: 'late_login', employeeName: 'Asha', date: '2026-12-01' }), 'Late Login request from Asha for 2026-12-01');
+  // Regression: an early-logout submission used to read as "Late-login request".
+  assert.equal(getLabel('latelogin:submitted', { requestType: 'early_logout', employeeName: 'Asha', date: '2026-12-01' }), 'Early Logout request from Asha for 2026-12-01');
+});
+
 // ── Socket.IO compatibility: notifyUser still emits the SAME event+payload AND persists ──
 test('notifyUser emits the unchanged event+payload AND write-through persists', async () => {
   const notif = require('../src/services/notification.service');
