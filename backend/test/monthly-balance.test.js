@@ -388,3 +388,69 @@ test('buildMonthlyBalance: late login + early logout on the same day both excuse
   assert.equal(r.finalRequiredHours, 6);          // 9 − 3
   assert.equal(r.shortageHours, 0);               // 6.81 − 6 → +0.81, no shortage
 });
+
+// ── REGRESSION: hr_latelogins.hr_date is a STRING column — the permission query MUST quote the
+//    date bounds. The previous UNQUOTED filter (`hr_date ge 2026-08-01`) was a 400 (Edm.Date vs
+//    Edm.String) that the loader re-threw and the service swallowed, so NO approved Early Logout /
+//    Late Login was read → every approved short day was treated as FIRM → the "LEAVE NOT APPLIED"
+//    half-day warning fired despite an approved request. This STRICT harness emulates Dataverse
+//    rejecting an unquoted date, so the test fails on the old (unquoted) code and passes on the fix. ──
+async function runStrictLateQuoteCase(lateRows) {
+  const d365 = require('../src/services/d365.service');
+  const attnCfg = require('../src/services/attendance.config');
+  const shiftHistory = require('../src/services/shift-history.service');
+  const payrollSettings = require('../src/services/payroll-settings.service');
+  const time = require('../src/services/time.util');
+  const orig = { gl: d365.getList, glo: d365.getListOptional, woff: attnCfg.weekOffDays, sr: shiftHistory.shiftResolverFor, ps: payrollSettings.getResolved, ds: time.istDateStr, hh: time.istHHMM };
+  let lateFilter = '';
+  attnCfg.weekOffDays = []; attnCfg.setDynamicHolidays([]);
+  time.istDateStr = () => '2026-08-26'; time.istHHMM = () => '08:00';
+  payrollSettings.getResolved = async () => ({ lateLogin: { graceMinutes: 15 } });
+  shiftHistory.shiftResolverFor = async () => ({ forDate: () => ({ name: 'General', start: '09:00', end: '18:00', durationHours: 9, isNight: false, grace: 5 }) });
+  d365.getListOptional = async (entity, opts) => {
+    if (entity === d365.constructor.entities.lateLogin) {
+      lateFilter = String((opts && opts.filter) || '');
+      // Emulate Dataverse: an UNQUOTED date bound against the String hr_date column is a 400.
+      if (/hr_date (ge|le|eq|gt|lt) \d/.test(lateFilter)) {
+        const e = new Error('A binary operator with incompatible types was detected. Found operand types Edm.String and Edm.Date for operator kind GreaterThanOrEqual.');
+        e.response = { status: 400 }; throw e;
+      }
+      return { data: lateRows };
+    }
+    return { data: [] };   // leave + legacy attendance-request paths: none here
+  };
+  d365.getList = async (entity, opts) => {
+    if (entity === d365.constructor.entities.leave) return { data: [] };
+    if (opts && opts.top === 1) return { data: [{ hr_date: '2026-08-25' }] };
+    return { data: [{ hr_hrattendanceid: 'c1', hr_date: '2026-08-25', hr_allpunches: JSON.stringify(['09:00', '13:00', '13:49', '16:38']), hr_punchcount: 4 }] };  // 6h49m
+  };
+  try { const r = await buildMonthlyBalance({ employeeId: 'emp-el', year: 2026, month: 8 }); return { r, lateFilter }; }
+  finally { d365.getList = orig.gl; d365.getListOptional = orig.glo; attnCfg.weekOffDays = orig.woff; shiftHistory.shiftResolverFor = orig.sr; payrollSettings.getResolved = orig.ps; time.istDateStr = orig.ds; time.istHHMM = orig.hh; }
+}
+
+test('REGRESSION: the hr_latelogins permission query QUOTES the date (string column)', async () => {
+  const { lateFilter } = await runStrictLateQuoteCase([{ hr_date: '2026-08-25', hr_requesttype: 'early_logout', hr_expectedtime: '18:00', hr_actualtime: '15:00', hr_status: 'manager_approved' }]);
+  assert.match(lateFilter, /hr_date ge '2026-08-01'/, 'lower bound is quoted');
+  assert.match(lateFilter, /hr_date le '[^']+'/, 'upper bound is quoted');
+  assert.ok(!/hr_date (ge|le) \d/.test(lateFilter), 'no UNQUOTED date bound (the swallowed-400 bug)');
+});
+
+test('REGRESSION: approved Early Logout IS read under a strict string-date query → day poolable, NO firm shortage', async () => {
+  // Would THROW (and be swallowed → firm → warning) on the old unquoted filter; the quoting fix reads it.
+  const { r } = await runStrictLateQuoteCase([{ hr_date: '2026-08-25', hr_requesttype: 'early_logout', hr_expectedtime: '18:00', hr_actualtime: '15:00', hr_status: 'manager_approved' }]);
+  assert.equal(r.approvedEarlyLogoutHours, 3, 'the approved Early Logout is actually read (18:00−15:00)');
+  assert.equal(r.halfDayFirmDays, 0, 'the short day is POOLABLE, not a FIRM half-day');
+  assert.equal(r.shortageHours, 0, 'excused — no firm shortage, no LOP');
+});
+
+test('REGRESSION: approved Late Login IS read under a strict string-date query → poolable', async () => {
+  const { r } = await runStrictLateQuoteCase([{ hr_date: '2026-08-25', hr_requesttype: 'late_login', hr_expectedtime: '09:00', hr_actualtime: '11:00', hr_status: 'auto_approved' }]);
+  assert.equal(r.approvedLateLoginHours, 2);
+  assert.equal(r.halfDayFirmDays, 0, 'poolable, not firm');
+});
+
+test('REGRESSION: PENDING Early Logout under strict query → still firm (not approved)', async () => {
+  const { r } = await runStrictLateQuoteCase([{ hr_date: '2026-08-25', hr_requesttype: 'early_logout', hr_expectedtime: '18:00', hr_actualtime: '15:00', hr_status: 'manager_pending' }]);
+  assert.equal(r.approvedEarlyLogoutHours, 0, 'pending → not counted');
+  assert.equal(r.halfDayFirmDays, 1, 'no approved permission → firm (Case B preserved)');
+});
