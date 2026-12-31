@@ -26,6 +26,26 @@ test('known events render readable labels', () => {
   assert.strictEqual(getLabel('leave:updated', { status: 'approved' }), 'Leave request approved');
 });
 
+test('request:new names the actual request type, never defaults to "leave"', () => {
+  assert.strictEqual(getLabel('request:new', { requestType: 'leave', employeeName: 'Asha' }), 'New leave request from Asha');
+  assert.strictEqual(getLabel('request:new', { requestType: 'late_permission', employeeName: 'Asha' }), 'New late permission request from Asha');
+  // The bug: a missing-punch / attendance-correction request used to show as "leave".
+  assert.strictEqual(getLabel('request:new', { requestType: 'missing_punch', employeeName: 'Asha' }), 'New attendance correction request from Asha');
+  assert.strictEqual(getLabel('request:new', { requestType: 'late_login', employeeName: 'Asha' }), 'New Late Login request from Asha');
+  assert.strictEqual(getLabel('request:new', { requestType: 'early_logout', employeeName: 'Asha' }), 'New Early Logout request from Asha');
+  // Unknown / missing type → neutral "request", never "leave".
+  assert.strictEqual(getLabel('request:new', { requestType: 'something_else', employeeName: 'Asha' }), 'New request request from Asha');
+  assert.strictEqual(getLabel('request:new', { employeeName: 'Asha' }), 'New request request from Asha');
+  assert.strictEqual(getLabel('request:new', {}), 'New request request from an employee');
+});
+
+test('latelogin:submitted distinguishes early logout from late login', () => {
+  assert.strictEqual(getLabel('latelogin:submitted', { employeeName: 'Asha', date: '2026-12-01' }), 'Late Login request from Asha for 2026-12-01');
+  assert.strictEqual(getLabel('latelogin:submitted', { requestType: 'late_login', employeeName: 'Asha', date: '2026-12-01' }), 'Late Login request from Asha for 2026-12-01');
+  // The bug: an early-logout submission used to read as "Late-login request".
+  assert.strictEqual(getLabel('latelogin:submitted', { requestType: 'early_logout', employeeName: 'Asha', date: '2026-12-01' }), 'Early Logout request from Asha for 2026-12-01');
+});
+
 test('optional fields omitted → label still clean (no "undefined")', () => {
   assert.strictEqual(getLabel('payroll:processed', {}), 'Payroll processed');
   assert.strictEqual(getLabel('recruitment:new_applicant', {}), 'New applicant');

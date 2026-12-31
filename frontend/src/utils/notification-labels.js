@@ -12,6 +12,21 @@
  * corrupted value can't break rendering.
  */
 
+// Human names for every self-service request type that can raise a `request:new`
+// notification. Keep in sync with the backend mirror. Unmapped → neutral "request".
+const REQUEST_TYPE_LABELS = {
+  leave: 'leave',
+  late_login: 'Late Login',
+  early_logout: 'Early Logout',
+  late_permission: 'late permission',
+  missing_punch: 'attendance correction',
+  wfh: 'WFH',
+  permission: 'permission',
+  on_duty: 'On Duty',
+  client_visit: 'Client Visit',
+  business_travel: 'Business Travel',
+};
+
 export function getLabel(evt, payload) {
   payload = payload && typeof payload === 'object' ? payload : {};
   if (evt === 'leave:updated') return `Leave request ${payload.status || 'updated'}`;
@@ -28,14 +43,21 @@ export function getLabel(evt, payload) {
   if (evt === 'histattendance:submitted') return `Attendance regularization submitted${payload.date ? ` for ${payload.date}` : ''}`;
   if (evt === 'histattendance:approved') return `Your attendance regularization was approved${payload.date ? ` (${payload.date})` : ''}`;
   if (evt === 'histattendance:rejected') return `Your attendance regularization was rejected${payload.date ? ` (${payload.date})` : ''}`;
-  if (evt === 'latelogin:submitted') return `Late-login request${payload.employeeName ? ` from ${payload.employeeName}` : ''}${payload.date ? ` for ${payload.date}` : ''}`;
+  if (evt === 'latelogin:submitted') {
+    // Type-aware: an Early Logout submission must NOT read as "Late-login".
+    const kind = payload.requestType === 'early_logout' ? 'Early Logout' : 'Late Login';
+    return `${kind} request${payload.employeeName ? ` from ${payload.employeeName}` : ''}${payload.date ? ` for ${payload.date}` : ''}`;
+  }
   if (evt === 'attendance:alert') return payload.message || payload.issue || 'Attendance alert';
   if (evt === 'payroll:recalc_needed' || evt === 'payroll:needs_regeneration') return payload.message || `Payroll needs regeneration${payload.month ? ` for ${payload.month}` : ''}`;
   if (evt === 'payroll:processed') return `Payroll processed${payload.month ? ` for ${payload.month}` : ''}`;
   if (evt === 'recruitment:new_applicant') return `New applicant${payload.jobTitle ? ` for ${payload.jobTitle}` : ''}`;
   if (evt === 'attendance:anomaly') return `Attendance issue${payload.date ? ` on ${payload.date}` : ''}${payload.issue ? `: ${payload.issue}` : ''}`;
   if (evt === 'request:new') {
-    const kind = payload.requestType === 'late_permission' ? 'late permission' : 'leave';
+    // Name the request by its ACTUAL type. The old code mapped every type except
+    // 'late_permission' to "leave", so e.g. a Missing-Punch / Attendance-Correction
+    // request wrongly showed as "New leave request". Unknown types fall back to "request".
+    const kind = REQUEST_TYPE_LABELS[payload.requestType] || 'request';
     return `New ${kind} request from ${payload.employeeName || 'an employee'}`;
   }
   if (evt === 'goal:assigned') return `New goal assigned: ${payload.title || 'Goal'}${payload.assignedBy ? ` by ${payload.assignedBy}` : ''}`;
