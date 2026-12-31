@@ -47,8 +47,11 @@ const NAV = [
     group: 'Leave', icon: CalendarDaysIcon, children: [
       { to: '/leave',               label: 'Leave',               icon: CalendarDaysIcon },
       { to: '/late-login',          label: 'Late Login',          icon: ClockIcon },
+      // Single Early Logout entry — mirrors Late Login: the page serves employees
+      // (apply + track own requests) AND HR/Admin (all requests + inline approve/
+      // reject). The admin-only `/early-logout-requests` page is still reachable from
+      // the Admin dashboard's Early Logout approval card; it is not a second sidebar item.
       { to: '/early-logout',        label: 'Early Logout',        icon: ArrowRightOnRectangleIcon },
-      { to: '/early-logout-requests', label: 'Early Logout Requests', icon: ClipboardDocumentListIcon, roles: ['super_admin', 'hr_manager'] },
       { to: '/comp-off',            label: 'Comp Off',            icon: ArrowPathIcon },
       { to: '/holidays',            label: 'Holidays',            icon: CalendarDaysIcon },
     ],
