@@ -275,16 +275,19 @@ async function runEarlyLogoutCase(reqRows) {
   finally { d365.getList = orig.gl; d365.getListOptional = orig.glo; attnCfg.weekOffDays = orig.woff; shiftHistory.shiftResolverFor = orig.sr; payrollSettings.getResolved = orig.ps; time.istDateStr = orig.ds; time.istHHMM = orig.hh; }
 }
 
-// ── §29 TEST 5: approved Early Logout reduces required hours → no deduction ──
-test('buildMonthlyBalance: 6h49m + APPROVED 3h Early Logout → +49m, no deduction', async () => {
+// ── Approved Early Logout keeps the short day POOLABLE but does NOT reduce required hours — the
+//    missed hours are netted against the month's OT surplus. With only this one day (no surplus),
+//    the gap (fd − worked) stays a shortage/LOP. ──
+test('buildMonthlyBalance: 6h49m + APPROVED 3h Early Logout, no OT in month → gap is a shortage', async () => {
   const r = await runEarlyLogoutCase([{ hr_attendancedate: '2026-08-25', hr_punchtype: 'early_logout', hr_status: 'approved', hr_adjustmenthours: '3' }]);
-  assert.equal(r.approvedEarlyLogoutHours, 3);
+  assert.equal(r.approvedEarlyLogoutHours, 3);    // recorded for display
   assert.equal(r.approvedHourAdjustmentHours, 0);
-  assert.equal(r.approvedAdjustmentHours, 3);     // total reduction feeding Final Required
-  assert.equal(r.finalRequiredHours, 6);          // 9 − 3 early logout
-  assert.equal(r.totalWorkedHours, 6.81);         // ACTUAL worked (unchanged by early logout)
-  assert.equal(r.monthlyDifference, 0.81);        // +49m
-  assert.equal(r.shortageHours, 0);
+  assert.equal(r.approvedAdjustmentHours, 0);     // Early Logout does NOT feed Final Required
+  assert.equal(r.finalRequiredHours, 9);          // required stays a full day
+  assert.equal(r.halfDayFirmDays, 0);             // poolable, NOT a firm half-day (permission applied)
+  assert.equal(r.totalWorkedHours, 6.81);         // ACTUAL worked
+  assert.equal(r.monthlyDifference, -2.19);       // 6.81 − 9, no surplus to cover it
+  assert.equal(r.shortageHours, 2.19);            // netted vs OT (none) → shortage stands
 });
 
 // ── §29 TEST 6/7: pending or rejected Early Logout does NOT reduce required hours → FIRM shortage ──
@@ -303,44 +306,47 @@ test('buildMonthlyBalance: PENDING/REJECTED Early Logout → no reduction, FIRM 
   assert.equal(r.shortageHours, 2.19);            // 2h11m FIRM shortage (same amount, now non-poolable)
 });
 
-// ── §29 TEST 8: Late Login (as hour adjustment) + Early Logout stack on required ──
-test('buildMonthlyBalance: 1h hour-adjustment + 2h early logout → 3h off required (§11)', async () => {
+// ── Hour Adjustment still reduces required (full excuse); an Early Logout on the SAME day stays
+//    poolable and does NOT. Only the 1h adjustment comes off required; the EL gap nets vs OT. ──
+test('buildMonthlyBalance: 1h hour-adjustment reduces required; 2h early logout stays OT-netted', async () => {
   const r = await runEarlyLogoutCase([
     { hr_attendancedate: '2026-08-25', hr_punchtype: 'hour_adjustment', hr_status: 'approved', hr_adjustmenthours: '1' },
     { hr_attendancedate: '2026-08-25', hr_punchtype: 'early_logout', hr_status: 'approved', hr_adjustmenthours: '2' },
   ]);
   assert.equal(r.approvedHourAdjustmentHours, 1);
   assert.equal(r.approvedEarlyLogoutHours, 2);
-  assert.equal(r.approvedAdjustmentHours, 3);     // 1 + 2 both reduce required
-  assert.equal(r.finalRequiredHours, 6);          // 9 − 3
-  assert.equal(r.monthlyDifference, 0.81);        // 6.81 − 6 → +49m, no shortage
-  assert.equal(r.shortageHours, 0);
+  assert.equal(r.approvedAdjustmentHours, 1);     // ONLY the hour-adjustment reduces required
+  assert.equal(r.finalRequiredHours, 8);          // 9 − 1 (EL does not reduce)
+  assert.equal(r.monthlyDifference, -1.19);       // 6.81 − 8, no surplus
+  assert.equal(r.shortageHours, 1.19);
 });
 
 // ── CURRENT Early-Logout source: approved request in hr_latelogins (hr_requesttype='early_logout').
 //    This is where the self-service Early Logout feature actually stores requests — the legacy
 //    Attendance-Request path above never sees them. Granted hours = shift end − requested logout. ──
-test('buildMonthlyBalance: APPROVED early logout from hr_latelogins (manager_approved) → reduces required, no deduction', async () => {
+test('buildMonthlyBalance: APPROVED early logout from hr_latelogins (manager_approved) → poolable, does NOT reduce required', async () => {
   const r = await runEarlyLogoutCase([{ hr_date: '2026-08-25', hr_requesttype: 'early_logout', hr_expectedtime: '18:00', hr_actualtime: '15:00', hr_status: 'manager_approved' }]);
-  assert.equal(r.approvedEarlyLogoutHours, 3);    // 18:00 − 15:00 = 3h granted
-  assert.equal(r.approvedAdjustmentHours, 3);     // feeds Final Required
-  assert.equal(r.finalRequiredHours, 6);          // 9 − 3
-  assert.equal(r.totalWorkedHours, 6.81);         // ACTUAL worked (unchanged)
-  assert.equal(r.monthlyDifference, 0.81);        // +49m surplus
-  assert.equal(r.shortageHours, 0);               // approved early logout → NO salary deduction
+  assert.equal(r.approvedEarlyLogoutHours, 3);    // 18:00 − 15:00 = 3h granted (display only)
+  assert.equal(r.approvedAdjustmentHours, 0);     // does NOT feed Final Required
+  assert.equal(r.finalRequiredHours, 9);          // required stays a full day
+  assert.equal(r.halfDayFirmDays, 0);             // poolable, not firm
+  assert.equal(r.totalWorkedHours, 6.81);         // ACTUAL worked
+  assert.equal(r.monthlyDifference, -2.19);       // 6.81 − 9, no month surplus
+  assert.equal(r.shortageHours, 2.19);            // netted vs OT (none) → shortage
 });
 
-test('buildMonthlyBalance: AUTO-approved early logout from hr_latelogins also excuses the day', async () => {
+test('buildMonthlyBalance: AUTO-approved early logout from hr_latelogins is also poolable (OT-netted)', async () => {
   const r = await runEarlyLogoutCase([{ hr_date: '2026-08-25', hr_requesttype: 'early_logout', hr_expectedtime: '18:00', hr_actualtime: '15:00', hr_status: 'auto_approved' }]);
   assert.equal(r.approvedEarlyLogoutHours, 3);
-  assert.equal(r.shortageHours, 0);
+  assert.equal(r.halfDayFirmDays, 0);             // poolable (approved) — not firm
+  assert.equal(r.shortageHours, 2.19);            // but no OT in month → gap stands
 });
 
-test('buildMonthlyBalance: early logout from hr_latelogins is capped at the 4h policy maximum', async () => {
+test('buildMonthlyBalance: early logout from hr_latelogins is capped at the 4h policy maximum (display)', async () => {
   const r = await runEarlyLogoutCase([{ hr_date: '2026-08-25', hr_requesttype: 'early_logout', hr_expectedtime: '18:00', hr_actualtime: '13:00', hr_status: 'manager_approved' }]);
-  // 18:00 − 13:00 = 5h early, capped at the Early Logout maximum (4h).
+  // 18:00 − 13:00 = 5h early, capped at the Early Logout maximum (4h) for display.
   assert.equal(r.approvedEarlyLogoutHours, 4);
-  assert.equal(r.finalRequiredHours, 5);          // 9 − 4
+  assert.equal(r.finalRequiredHours, 9);          // EL never reduces required (regardless of granted hours)
 });
 
 test('buildMonthlyBalance: PENDING/REJECTED early logout in hr_latelogins does NOT reduce required → firm shortage stands', async () => {
@@ -350,24 +356,24 @@ test('buildMonthlyBalance: PENDING/REJECTED early logout in hr_latelogins does N
   assert.equal(r.shortageHours, 2.19);            // 9 − 6.81 firm shortage stands
 });
 
-// ── LATE LOGIN from hr_latelogins (hr_requesttype='late_login'). An approved Late Login now ALSO
-//    excuses its day (full excuse, same rule as Early Logout): granted = requested login − shift
-//    start, capped at the 2h Late Login maximum. ──
-test('buildMonthlyBalance: APPROVED late login from hr_latelogins reduces required (poolable, not firm)', async () => {
+// ── LATE LOGIN from hr_latelogins (hr_requesttype='late_login'). An approved Late Login keeps its
+//    short day POOLABLE (same as Early Logout) but does NOT reduce required — its missed hours are
+//    netted only against the month's overtime surplus. ──
+test('buildMonthlyBalance: APPROVED late login from hr_latelogins is poolable, does NOT reduce required', async () => {
   const r = await runEarlyLogoutCase([{ hr_date: '2026-08-25', hr_requesttype: 'late_login', hr_expectedtime: '09:00', hr_actualtime: '11:00', hr_status: 'manager_approved' }]);
-  assert.equal(r.approvedLateLoginHours, 2);      // 11:00 − 09:00 = 2h granted
+  assert.equal(r.approvedLateLoginHours, 2);      // 11:00 − 09:00 = 2h granted (display only)
   assert.equal(r.approvedEarlyLogoutHours, 0);
-  assert.equal(r.approvedAdjustmentHours, 2);     // feeds Final Required
-  assert.equal(r.finalRequiredHours, 7);          // 9 − 2
-  assert.equal(r.halfDayFirmDays, 0);             // the short day is now POOLABLE, not firm
-  assert.equal(r.shortageHours, 0.19);            // 6.81 worked − 7 required (small pooled deficit; covered by month surplus)
+  assert.equal(r.approvedAdjustmentHours, 0);     // does NOT feed Final Required
+  assert.equal(r.finalRequiredHours, 9);          // required stays a full day
+  assert.equal(r.halfDayFirmDays, 0);             // POOLABLE, not firm
+  assert.equal(r.shortageHours, 2.19);            // 6.81 − 9, no month surplus → gap stands
 });
 
-test('buildMonthlyBalance: late login from hr_latelogins is capped at the 2h policy maximum', async () => {
+test('buildMonthlyBalance: late login from hr_latelogins capped at 2h (display), still does not reduce required', async () => {
   const r = await runEarlyLogoutCase([{ hr_date: '2026-08-25', hr_requesttype: 'late_login', hr_expectedtime: '09:00', hr_actualtime: '14:00', hr_status: 'manager_approved' }]);
-  // 14:00 − 09:00 = 5h late, capped at the Late Login maximum (2h).
+  // 14:00 − 09:00 = 5h late, capped at the Late Login maximum (2h) for display.
   assert.equal(r.approvedLateLoginHours, 2);
-  assert.equal(r.finalRequiredHours, 7);          // 9 − 2
+  assert.equal(r.finalRequiredHours, 9);          // never reduces required
 });
 
 test('buildMonthlyBalance: PENDING late login does NOT reduce required → firm shortage stands', async () => {
@@ -377,16 +383,17 @@ test('buildMonthlyBalance: PENDING late login does NOT reduce required → firm 
   assert.equal(r.shortageHours, 2.19);            // 9 − 6.81 firm shortage stands
 });
 
-test('buildMonthlyBalance: late login + early logout on the same day both excuse (combined, capped at fd)', async () => {
+test('buildMonthlyBalance: late login + early logout on the same day are both poolable, neither reduces required', async () => {
   const r = await runEarlyLogoutCase([
     { hr_date: '2026-08-25', hr_requesttype: 'late_login', hr_expectedtime: '09:00', hr_actualtime: '10:00', hr_status: 'manager_approved' },   // 1h
     { hr_date: '2026-08-25', hr_requesttype: 'early_logout', hr_expectedtime: '18:00', hr_actualtime: '16:00', hr_status: 'manager_approved' },  // 2h
   ]);
   assert.equal(r.approvedLateLoginHours, 1);
   assert.equal(r.approvedEarlyLogoutHours, 2);
-  assert.equal(r.approvedAdjustmentHours, 3);     // 1 + 2 both reduce required
-  assert.equal(r.finalRequiredHours, 6);          // 9 − 3
-  assert.equal(r.shortageHours, 0);               // 6.81 − 6 → +0.81, no shortage
+  assert.equal(r.approvedAdjustmentHours, 0);     // neither EL nor LL reduces required
+  assert.equal(r.finalRequiredHours, 9);          // required stays a full day
+  assert.equal(r.halfDayFirmDays, 0);             // poolable
+  assert.equal(r.shortageHours, 2.19);            // 6.81 − 9, no month surplus
 });
 
 // ── REGRESSION: hr_latelogins.hr_date is a STRING column — the permission query MUST quote the
@@ -435,12 +442,14 @@ test('REGRESSION: the hr_latelogins permission query QUOTES the date (string col
   assert.ok(!/hr_date (ge|le) \d/.test(lateFilter), 'no UNQUOTED date bound (the swallowed-400 bug)');
 });
 
-test('REGRESSION: approved Early Logout IS read under a strict string-date query → day poolable, NO firm shortage', async () => {
+test('REGRESSION: approved Early Logout IS read under a strict string-date query → day POOLABLE (not firm)', async () => {
   // Would THROW (and be swallowed → firm → warning) on the old unquoted filter; the quoting fix reads it.
   const { r } = await runStrictLateQuoteCase([{ hr_date: '2026-08-25', hr_requesttype: 'early_logout', hr_expectedtime: '18:00', hr_actualtime: '15:00', hr_status: 'manager_approved' }]);
   assert.equal(r.approvedEarlyLogoutHours, 3, 'the approved Early Logout is actually read (18:00−15:00)');
   assert.equal(r.halfDayFirmDays, 0, 'the short day is POOLABLE, not a FIRM half-day');
-  assert.equal(r.shortageHours, 0, 'excused — no firm shortage, no LOP');
+  assert.equal(r.halfDayFirmShortageHours, 0, 'not a firm shortage — its gap is OT-poolable');
+  // The gap is now netted against the month OT pool (none here → poolable shortage), NOT firm-deducted.
+  assert.equal(r.poolShortageHours, 2.19, 'gap sits in the OT pool (coverable by surplus elsewhere)');
 });
 
 test('REGRESSION: approved Late Login IS read under a strict string-date query → poolable', async () => {
@@ -453,4 +462,105 @@ test('REGRESSION: PENDING Early Logout under strict query → still firm (not ap
   const { r } = await runStrictLateQuoteCase([{ hr_date: '2026-08-25', hr_requesttype: 'early_logout', hr_expectedtime: '18:00', hr_actualtime: '15:00', hr_status: 'manager_pending' }]);
   assert.equal(r.approvedEarlyLogoutHours, 0, 'pending → not counted');
   assert.equal(r.halfDayFirmDays, 1, 'no approved permission → firm (Case B preserved)');
+});
+
+// ── OT-NETTING (the core rule): an approved Early Logout / Late Login does NOT reduce required
+//    hours — its missed hours are cut ONLY from the month's overtime surplus (extra hours worked on
+//    OTHER days). If surplus covers the gap → no shortage; if it falls short → only the uncovered
+//    part is a shortage/LOP. Two-day month: Day A (surplus) + Day B (short day with the permission). ──
+async function runOtNettingCase({ aPunches, bPunches, lateRows = [], adjRows = [] }) {
+  const d365 = require('../src/services/d365.service');
+  const attnCfg = require('../src/services/attendance.config');
+  const shiftHistory = require('../src/services/shift-history.service');
+  const payrollSettings = require('../src/services/payroll-settings.service');
+  const time = require('../src/services/time.util');
+  const orig = { gl: d365.getList, glo: d365.getListOptional, woff: attnCfg.weekOffDays, sr: shiftHistory.shiftResolverFor, ps: payrollSettings.getResolved, ds: time.istDateStr, hh: time.istHHMM };
+  attnCfg.weekOffDays = []; attnCfg.setDynamicHolidays([]);
+  time.istDateStr = () => '2026-08-27'; time.istHHMM = () => '08:00';   // Aug 25 & 26 finalized; Aug 27 pending
+  payrollSettings.getResolved = async () => ({ lateLogin: { graceMinutes: 15 } });
+  shiftHistory.shiftResolverFor = async () => ({ forDate: () => ({ name: 'General', start: '09:00', end: '18:00', durationHours: 9, isNight: false, grace: 5 }) });
+  d365.getListOptional = async (entity) => {
+    if (entity === d365.constructor.entities.lateLogin) return { data: lateRows };
+    if (entity === d365.constructor.entities.attendanceRequest) return { data: adjRows };
+    return { data: [] };
+  };
+  d365.getList = async (entity, opts) => {
+    if (entity === d365.constructor.entities.leave) return { data: [] };
+    if (opts && opts.top === 1) return { data: [{ hr_date: '2026-08-25' }] };
+    return { data: [
+      { hr_hrattendanceid: 'a', hr_date: '2026-08-25', hr_allpunches: JSON.stringify(aPunches), hr_punchcount: aPunches.length },
+      { hr_hrattendanceid: 'b', hr_date: '2026-08-26', hr_allpunches: JSON.stringify(bPunches), hr_punchcount: bPunches.length },
+    ] };
+  };
+  try { return await buildMonthlyBalance({ employeeId: 'emp-otnet', year: 2026, month: 8 }); }
+  finally { d365.getList = orig.gl; d365.getListOptional = orig.glo; attnCfg.weekOffDays = orig.woff; shiftHistory.shiftResolverFor = orig.sr; payrollSettings.getResolved = orig.ps; time.istDateStr = orig.ds; time.istHHMM = orig.hh; }
+}
+
+test('OT-netting: a surplus day FULLY covers an approved Early Logout gap → NO shortage', async () => {
+  // Day A = 12h (surplus +3 over 9). Day B = 6h49m with an approved Early Logout (gap 2.19h).
+  const r = await runOtNettingCase({
+    aPunches: ['09:00', '21:00'],
+    bPunches: ['09:00', '13:00', '13:49', '16:38'],
+    lateRows: [{ hr_date: '2026-08-26', hr_requesttype: 'early_logout', hr_expectedtime: '18:00', hr_actualtime: '15:00', hr_status: 'manager_approved' }],
+  });
+  assert.equal(r.approvedEarlyLogoutHours, 3);    // recorded (display)
+  assert.equal(r.approvedAdjustmentHours, 0);     // required NOT reduced
+  assert.equal(r.finalRequiredHours, 18);         // 2 working days × 9
+  assert.equal(r.totalWorkedHours, 18.81);        // 12 + 6.81
+  assert.equal(r.halfDayFirmDays, 0);             // Day B poolable
+  assert.equal(r.monthlyDifference, 0.81);        // +0.81 → OT fully absorbed the 2.19h gap
+  assert.equal(r.shortageHours, 0);               // cut from overtime → no LOP
+});
+
+test('OT-netting: a smaller surplus only PARTIALLY covers the gap → uncovered part is a shortage', async () => {
+  // Day A = 10h (surplus +1). Day B gap = 2.19h. OT covers 1h; the remaining 1.19h is LOP.
+  const r = await runOtNettingCase({
+    aPunches: ['09:00', '19:00'],
+    bPunches: ['09:00', '13:00', '13:49', '16:38'],
+    lateRows: [{ hr_date: '2026-08-26', hr_requesttype: 'early_logout', hr_expectedtime: '18:00', hr_actualtime: '15:00', hr_status: 'manager_approved' }],
+  });
+  assert.equal(r.finalRequiredHours, 18);
+  assert.equal(r.totalWorkedHours, 16.81);        // 10 + 6.81
+  assert.equal(r.monthlyDifference, -1.19);       // surplus +1 against the 2.19 gap
+  assert.equal(r.halfDayFirmDays, 0);             // still poolable, not firm
+  assert.equal(r.shortageHours, 1.19);            // only the part OT could not cover
+});
+
+test('OT-netting: a surplus day covers an approved Late Login gap too → NO shortage', async () => {
+  const r = await runOtNettingCase({
+    aPunches: ['09:00', '21:00'],                 // +3 surplus
+    bPunches: ['09:00', '13:00', '13:49', '16:38'],
+    lateRows: [{ hr_date: '2026-08-26', hr_requesttype: 'late_login', hr_expectedtime: '09:00', hr_actualtime: '11:00', hr_status: 'manager_approved' }],
+  });
+  assert.equal(r.approvedLateLoginHours, 2);
+  assert.equal(r.approvedAdjustmentHours, 0);
+  assert.equal(r.finalRequiredHours, 18);
+  assert.equal(r.shortageHours, 0);
+});
+
+test('OT-netting: an Hour Adjustment still fully excuses its day (reduces required), unlike EL/LL', async () => {
+  // Day A = exactly 9h (NO surplus). Day B = 6h49m with an approved HOUR ADJUSTMENT of 3h.
+  // Unlike EL/LL, an hour-adjustment DOES reduce required, so Day B is excused with no OT needed.
+  const r = await runOtNettingCase({
+    aPunches: ['09:00', '18:00'],                 // exactly 9h, no surplus
+    bPunches: ['09:00', '13:00', '13:49', '16:38'],
+    adjRows: [{ hr_attendancedate: '2026-08-26', hr_punchtype: 'hour_adjustment', hr_status: 'approved', hr_adjustmenthours: '3' }],
+  });
+  assert.equal(r.approvedHourAdjustmentHours, 3);
+  assert.equal(r.approvedAdjustmentHours, 3);     // hour-adjustment DOES feed Final Required
+  assert.equal(r.finalRequiredHours, 15);         // 18 − 3 (Day B required 9 → 6)
+  assert.equal(r.totalWorkedHours, 15.81);        // 9 + 6.81
+  assert.equal(r.halfDayFirmDays, 0);
+  assert.equal(r.shortageHours, 0);               // excused via required-reduction, no OT required
+});
+
+test('OT-netting: baseline — a short day with NO permission is a firm shortage even beside a surplus day', async () => {
+  // Day A surplus +3, Day B short (6h49m) with NO permission → FIRM, the OT pool can NEVER absorb it.
+  const r = await runOtNettingCase({
+    aPunches: ['09:00', '21:00'],
+    bPunches: ['09:00', '13:00', '13:49', '16:38'],
+  });
+  assert.equal(r.halfDayFirmDays, 1);
+  assert.equal(r.halfDayFirmShortageHours, 2.19);
+  assert.equal(r.shortageHours, 2.19);            // firm — surplus does NOT cover a no-permission short day
 });

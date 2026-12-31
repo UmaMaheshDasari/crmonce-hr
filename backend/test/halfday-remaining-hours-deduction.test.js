@@ -125,15 +125,15 @@ test('6h22m (5–7h band), NO permission → FIRM 2.63h; OT elsewhere cannot abs
   assert.equal(r.shortageHours, 2.63, 'firm 2h38m deducted regardless of OT');
 });
 
-test('6h (5–7h band) WITH approved Early-Logout → poolable (not firm), no shortage', async () => {
+test('6h (5–7h band) WITH approved Early-Logout → poolable (not firm); gap nets vs OT (none here → shortage)', async () => {
   const r = await build({
     recs: [rec('d1', '2026-08-28', ['09:00', '15:00'])], firstDate: '2026-08-28', today: '2026-08-29',  // 6h
     adjustments: [{ hr_attendancedate: '2026-08-28', hr_punchtype: 'early_logout', hr_status: 'approved', hr_adjustmenthours: '3' }],
   });
-  assert.equal(r.halfDayFirmDays, 0, 'approved Early-Logout → not firm');
+  assert.equal(r.halfDayFirmDays, 0, 'approved Early-Logout → poolable, not firm');
   assert.equal(r.approvedEarlyLogoutHours, 3);
-  assert.equal(r.finalRequiredHours, 6, '9 − 3 permitted');
-  assert.equal(r.shortageHours, 0, 'worked 6h covers the adjusted 6h requirement');
+  assert.equal(r.finalRequiredHours, 9, 'Early-Logout does NOT reduce required');
+  assert.equal(r.shortageHours, 3, 'gap (9 − 6) netted vs OT — none this month → shortage');
 });
 
 test('6h (5–7h band) with PENDING Early-Logout → still FIRM (pending ≠ approved)', async () => {
@@ -146,16 +146,16 @@ test('6h (5–7h band) with PENDING Early-Logout → still FIRM (pending ≠ app
   assert.equal(r.shortageHours, 3);
 });
 
-test('4h half-day WITH an approved Early-Logout (5h) → §Scenario 1 poolable, NO firm deduction', async () => {
+test('4h half-day WITH an approved Early-Logout (5h) → §Scenario 1 poolable; gap nets vs OT (none → shortage)', async () => {
   const r = await build({
     recs: [rec('d1', '2026-08-28', ['09:00', '13:00'])], firstDate: '2026-08-28', today: '2026-08-29',
     adjustments: [{ hr_attendancedate: '2026-08-28', hr_punchtype: 'early_logout', hr_status: 'approved', hr_adjustmenthours: '5' }],
   });
-  assert.equal(r.halfDayFirmDays, 0, 'permission present → not firm');
+  assert.equal(r.halfDayFirmDays, 0, 'permission present → poolable, not firm');
   assert.equal(r.approvedEarlyLogoutHours, 5);
   assert.equal(r.halfWorkedHours, 4);
-  assert.equal(r.finalRequiredHours, 4, '9 − 5 permitted');
-  assert.equal(r.shortageHours, 0, 'remaining covered by the permission');
+  assert.equal(r.finalRequiredHours, 9, 'Early-Logout does NOT reduce required');
+  assert.equal(r.shortageHours, 5, 'gap (9 − 4) netted vs OT — none this month → shortage');
 });
 
 test('4h half-day WITH an approved Hour-Adjustment (2h) → poolable remainder (not firm)', async () => {
