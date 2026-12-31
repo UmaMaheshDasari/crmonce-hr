@@ -136,10 +136,10 @@ async function buildMonthlyBalance({ employeeId, year, month } = {}) {
     from, capTo,
   ).get(employeeId) || new Map();
 
-  // Approved required-hour REDUCTIONS → date → { adj, el }. Both kinds reduce ONLY that
-  // day's required working hours (never a deduction, never worked hours, §2/§20):
-  //   • hour_adjustment — HR-granted hours
-  //   • early_logout    — permitted early leave; granted hours = shift end − requested logout
+  // Approved permissions → date → { adj, el, late }. They differ in how they affect required hours:
+  //   • hour_adjustment — HR-granted make-up hours → REDUCE that day's required working hours.
+  //   • early_logout / late_login — keep a short day POOLABLE but do NOT reduce required; their
+  //     missed hours are netted only against the month's overtime surplus (else shortage/LOP).
   const adjMap = new Map();
 
   // (a) LEGACY Attendance-Request path (hr_attendancerequests, hr_punchtype='early_logout'
@@ -165,14 +165,16 @@ async function buildMonthlyBalance({ employeeId, year, month } = {}) {
   // (b) CURRENT self-service permission path (hr_latelogins, hr_requesttype 'early_logout' or
   //     'late_login'). This is where the Late Login / Early Logout features actually store their
   //     requests — the legacy path above never sees them. An APPROVED permission (auto_approved /
-  //     manager_approved) reduces its day's required hours by the GRANTED time:
+  //     manager_approved) records its GRANTED time:
   //       • early_logout → shift END − requested logout
   //       • late_login  → requested login − shift START
-  //     so the excused hours become poolable (§Scenario 1) instead of a firm half-day shortage
-  //     (§Scenario 2) — i.e. an approved Late Login / Early Logout is covered by the month's
-  //     surplus and never salary-deducted (both types, one consistent rule). Granted minutes +
-  //     per-type cap (Late Login 2h, Early Logout 4h) come from the SAME helpers the overtime
-  //     deduction uses (permissionMinutes / maxMinutesFor / deductsOvertime), so the two never drift.
+  //     An approved Late Login / Early Logout keeps its short day POOLABLE (§Scenario 1) rather than
+  //     a firm half-day shortage (§Scenario 2), but — unlike an Hour Adjustment — it does NOT reduce
+  //     the day's required hours. The missed hours are netted ONLY against the month's overtime
+  //     surplus; if the month has no surplus to absorb them, they remain a shortage/LOP (a 2h
+  //     permission is cut from overtime, never added back as worked). Granted minutes + per-type cap
+  //     (Late Login 2h, Early Logout 4h) come from the SAME helpers the overtime deduction uses
+  //     (permissionMinutes / maxMinutesFor / deductsOvertime), so the two never drift.
   try {
     const ll = require('./late-login.service');
     const LATE = d365.constructor.entities.lateLogin;
@@ -262,8 +264,18 @@ async function buildMonthlyBalance({ employeeId, year, month } = {}) {
       // day) — applied on attended days only, so it is never double-counted with leave
       // (already 0 required) or absent (separate LOP).
       const cur = adjMap.get(ds) || { adj: 0, el: 0, late: 0 };
-      const combined = Math.min(round2(cur.adj + cur.el + cur.late), fd);   // total reduction for the day, capped
-      const requiredForDay = Math.max(0, round2(fd - combined));  // this day's required hours after any approved reduction
+      // The approved-permission TOTAL (hour-adjustment + Early Logout + Late Login) decides ONLY
+      // whether a short day is POOLABLE vs FIRM — any approved permission keeps the day poolable.
+      const permissionTotal = round2(cur.adj + cur.el + cur.late);
+      // REQUIRED-HOUR REDUCTION: only an approved HOUR ADJUSTMENT reduces this day's required hours
+      // (a true "make-up granted" full excuse). An approved Early Logout / Late Login does NOT reduce
+      // required — its missed hours are netted ONLY against the month's overtime surplus (hours the
+      // employee actually worked beyond requirement on other days). If the month has no surplus to
+      // cover them, the gap stays a shortage/LOP. (Per the rule: a 2h permission is cut from
+      // overtime, never added back as if worked.) EL/LL therefore keep the day poolable but leave
+      // its full required standing.
+      const requiredReduction = Math.min(round2(cur.adj), fd);   // hour-adjustment only
+      const requiredForDay = Math.max(0, round2(fd - requiredReduction));  // this day's required after an hour-adjustment
 
       // MISSING-PUNCH (incomplete) day — handled OUTSIDE the OT pool. Its confirmed hours offset
       // only its OWN required; any unmet hours are a FIRM shortage (never covered by OT until an
@@ -280,15 +292,15 @@ async function buildMonthlyBalance({ employeeId, year, month } = {}) {
       }
 
       // §Scenario 2 — a Half Day (worked < full-day, i.e. < fullDayMinHours) with NO applicable
-      // approved permission. Approved leave already excused the day (continue above); an approved
-      // Early-Logout/Hour-Adjustment makes combined>0 → §Scenario 1 (stays OT-poolable below).
-      // Here combined===0: the remaining hours (fd − worked) are a FIRM shortage the monthly OT
-      // pool can NEVER absorb — pulled out of the poolable totals so the same hours are never both
+      // approved permission. Approved leave already excused the day (continue above); any approved
+      // permission makes permissionTotal>0 → §Scenario 1 (stays OT-poolable below).
+      // Here permissionTotal===0: the remaining hours (fd − worked) are a FIRM shortage the monthly
+      // OT pool can NEVER absorb — pulled out of the poolable totals so the same hours are never both
       // pooled and firm-deducted (safeguards 7 & 8). This covers BOTH the below-half-day-threshold
       // band (<5h → employee must apply Half-Day leave) AND the 5–7h band (must apply Late Login /
-      // Early Logout): only an approved permission (combined>0, from an approved Late Login,
+      // Early Logout): only an approved permission (permissionTotal>0, from an approved Late Login,
       // Early Logout or Hour-Adjustment) keeps a short day poolable; with none, the day is firm.
-      if (worked.status === 'half_day' && combined === 0) {
+      if (worked.status === 'half_day' && permissionTotal === 0) {
         const confirmed = num(worked.effectiveHours);
         halfDays++;                                                  // DISPLAY count unchanged
         halfDayFirmDays++;
@@ -297,11 +309,16 @@ async function buildMonthlyBalance({ employeeId, year, month } = {}) {
         continue;                                                    // excluded from the poolable required/worked totals
       }
 
-      if (combined > 0) {
-        approvedAdjustmentHours = round2(approvedAdjustmentHours + combined);   // feeds Final Required
+      // Only the HOUR-ADJUSTMENT portion reduces Final Required (full excuse). Early Logout / Late
+      // Login are tracked for display but do NOT feed approvedAdjustmentHours — they stay poolable
+      // so their missed hours can only be covered by the month's overtime surplus (else shortage).
+      if (requiredReduction > 0) {
+        approvedAdjustmentHours = round2(approvedAdjustmentHours + requiredReduction);   // feeds Final Required (adj only)
         approvedHourAdjustmentHours = round2(approvedHourAdjustmentHours + cur.adj);
-        approvedEarlyLogoutHours = round2(approvedEarlyLogoutHours + cur.el);
-        approvedLateLoginHours = round2(approvedLateLoginHours + cur.late);
+      }
+      if (permissionTotal > 0) {
+        approvedEarlyLogoutHours = round2(approvedEarlyLogoutHours + cur.el);   // display only (netted vs OT, not subtracted from required)
+        approvedLateLoginHours = round2(approvedLateLoginHours + cur.late);     // display only
         adjustedDays++;
       }
       if (worked.status === 'present') { presentDays++; presentWorkedHours += num(worked.effectiveHours); }
