@@ -13,8 +13,8 @@
  *   • Not retroactive: only dates on/after the attendance-rules effective date, and only while the
  *     monthly hour balance + hourly shortage deduction are enabled (fail-closed if settings unread).
  *   • Approved application → NO reminder: an approved leave covering the day excuses it, and an
- *     approved Early-Logout / Hour-Adjustment waives the firm treatment (same signals the balance
- *     uses). A Late Login is information-only and never waives (so the 5–7h reminder still fires).
+ *     approved Early-Logout / Late-Login / Hour-Adjustment waives the firm treatment (same signals
+ *     the balance uses, so the reminder never nags an employee who already has an approved request).
  *   • PENDING is never treated as approved (the queries filter hr_status eq 'approved').
  *   • Duplicate-proof: every send goes through the notification ledger keyed by
  *     employeeId|attendanceDate|type, so a re-run, a multi-day window, or multiple PM2 workers
@@ -69,7 +69,7 @@ function hoursLabel(h) {
  * monthly-balance so a reminder fires exactly when a firm deduction would:
  *   - not a Half Day (absent / present ≥ full / incomplete / in-progress) → no reminder
  *   - approved leave covers the day                                       → excused → no reminder
- *   - approved Early-Logout / Hour-Adjustment (hours > 0)                 → poolable → no reminder
+ *   - approved Early-Logout / Late-Login / Hour-Adjustment (hours > 0)     → poolable → no reminder
  *   - else FIRM → remind: worked < halfDayMinHours → Half-Day leave ; else (5–7h) → Late/Early
  * @returns {null | { band:'below5'|'between5and7', reminderType:string, workedHours:number, shortageHours:number }}
  */
@@ -110,16 +110,43 @@ async function approvedLeaveCovers(employeeId, ds) {
   return (data || []).some((l) => { const f = ds10(l.hr_fromdate), t = ds10(l.hr_todate); return f && t && f <= ds && ds <= t; });
 }
 
-/** Sum of APPROVED Early-Logout + Hour-Adjustment hours on ds (the signals that waive firm treatment).
- *  Same proven read as monthly-balance (status-filtered server-side, date-matched in JS). Throws on failure. */
+/** Sum of APPROVED permission/adjustment hours on ds — the signals that waive firm treatment.
+ *  Mirrors monthly-balance.service EXACTLY (single source) so the reminder fires precisely when a
+ *  firm deduction would. Reads BOTH:
+ *   (a) LEGACY attendance-requests (hr_attendancerequests, hour_adjustment / early_logout), and
+ *   (b) the CURRENT self-service permission table (hr_latelogins, early_logout + late_login) — where
+ *       the Late Login / Early Logout features actually store requests. Without (b) a real approved
+ *       Early Logout was invisible here and the reminder was sent anyway (the reported bug). Granted
+ *       minutes + per-type cap come from the SAME helpers the overtime deduction uses. Throws on failure
+ *       (the caller fails safe — an uncertain state skips the employee rather than sending a wrong email). */
 async function approvedAdjustmentHoursFor(employeeId, ds) {
+  let h = 0;
+  // (a) legacy attendance-request path
   const REQ = d365.constructor.entities.attendanceRequest;
   const { data } = await d365.getListOptional(REQ, {
     select: 'hr_attendancedate,hr_punchtype,hr_status', optionalSelect: 'hr_adjustmenthours',
     filter: `hr_employeeid eq '${esc(employeeId)}' and hr_status eq 'approved' and (hr_punchtype eq 'hour_adjustment' or hr_punchtype eq 'early_logout')`,
   });
-  let h = 0;
   for (const a of (data || [])) { if (ds10(a.hr_attendancedate) === ds) h += Number(a.hr_adjustmenthours) || 0; }
+
+  // (b) current self-service permission path (hr_latelogins) — approved Early Logout + Late Login.
+  try {
+    const ll = require('./late-login.service');
+    const LATE = d365.constructor.entities.lateLogin;
+    const { data: els } = await d365.getListOptional(LATE, {
+      select: 'hr_date,hr_expectedtime,hr_actualtime,hr_status', optionalSelect: 'hr_requesttype',
+      filter: `hr_employeeid eq '${esc(employeeId)}' and (hr_requesttype eq 'early_logout' or hr_requesttype eq 'late_login') and hr_date eq ${ds}`,
+    });
+    for (const r of (els || [])) {
+      if (!ll.deductsOvertime(r)) continue;                       // ONLY approved (auto/manager approved)
+      if (ds10(r.hr_date) !== ds) continue;
+      const requestType = String(r.hr_requesttype || 'late_login');
+      const mins = ll.permissionMinutes({ requestType, ref: r.hr_expectedtime, time: r.hr_actualtime });
+      if (!(mins > 0)) continue;
+      h += Math.min(mins, ll.maxMinutesFor(requestType)) / 60;    // capped (2h late / 4h early)
+    }
+  } catch { /* table/column not provisioned or helper unavailable → legacy sum only */ }
+
   return round2(h);
 }
 

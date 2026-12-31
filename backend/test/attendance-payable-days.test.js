@@ -18,6 +18,7 @@ const { test, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert');
 const d365 = require('../src/services/d365.service');
 const leaveEngine = require('../src/services/leave-engine.service');
+const monthlyBalance = require('../src/services/monthly-balance.service');
 const payrollSettings = require('../src/services/payroll-settings.service');
 const attnCfg = require('../src/services/attendance.config');
 const { computeMonthFacts } = require('../src/modules/payroll/payroll.routes');
@@ -55,10 +56,14 @@ function stub({ present = 0, lateLogin = 0, half = 0, paidLeave = 0, lopLeave = 
 }
 
 beforeEach(() => {
-  orig = { gl: d365.getList, split: leaveEngine.splitMonthLeave, pend: leaveEngine.pendingMonthDays, bal: leaveEngine.getBalance };
+  orig = { gl: d365.getList, split: leaveEngine.splitMonthLeave, pend: leaveEngine.pendingMonthDays, bal: leaveEngine.getBalance, bmb: monthlyBalance.buildMonthlyBalance };
   attnCfg.weekOffDays = [0, 6]; attnCfg.setDynamicHolidays([]);
+  // Benign hour-balance by default (no permissions): the "leave not applied" excusal reads
+  // halfDays / halfDayFirmDays / incompleteDays off this. Per-test cases inject their own via
+  // the computeMonthFacts `{ balance }` option, which short-circuits this stub.
+  monthlyBalance.buildMonthlyBalance = async () => ({ halfDays: 0, halfDayFirmDays: 0, incompleteDays: 0 });
 });
-afterEach(() => { d365.getList = orig.gl; leaveEngine.splitMonthLeave = orig.split; leaveEngine.pendingMonthDays = orig.pend; leaveEngine.getBalance = orig.bal; });
+afterEach(() => { d365.getList = orig.gl; leaveEngine.splitMonthLeave = orig.split; leaveEngine.pendingMonthDays = orig.pend; leaveEngine.getBalance = orig.bal; monthlyBalance.buildMonthlyBalance = orig.bmb; });
 
 const facts = () => computeMonthFacts(EMP, MONTH, YEAR, SETTINGS);
 
@@ -186,6 +191,61 @@ test('14. Payable + Pending + LOP always reconcile to Working Days', async () =>
   const a = await facts();
   assert.strictEqual(a.payDays + a.pendingLeaveDays + a.lopDays, a.workingDays);
   assert.strictEqual(a.payDays, a.presentDays + a.halfDays * 0.5 + a.approvedLeaveDays);
+});
+
+// ── 15–19. "LEAVE NOT APPLIED" excusal for approved Late Login / Early Logout ──
+// An ATTENDED short day (Half Day) that an approved permission has excused is POOLABLE
+// (PR #61) — it must NOT fire the day-based "leave not applied" warning. The balance's
+// { halfDays, halfDayFirmDays, incompleteDays } tells computeMonthFacts how many attended
+// half-days are permission-excused (poolable = halfDays − firm − incomplete).
+const lnaWarn = (a) => a.warnings.find((w) => w.code === 'leave_not_applied');
+
+test('15. Approved Early Logout excuses an attended half-day → NO "leave not applied" warning', async () => {
+  const wd = workingDates().length;
+  stub({ present: wd - 1, half: 1 });                         // all days filled; 1 attended half-day, no genuine absence
+  // the half-day is POOLABLE (approved Early Logout): halfDays 1, firm 0, incomplete 0
+  const a = await computeMonthFacts(EMP, MONTH, YEAR, SETTINGS, { balance: { halfDays: 1, halfDayFirmDays: 0, incompleteDays: 0 } });
+  assert.strictEqual(a.lopDays, 0.5, 'the half-day still leaves 0.5 day-LOP in the raw figures');
+  assert.ok(!lnaWarn(a), 'approved Early Logout suppresses the leave-not-applied warning (the reported bug)');
+});
+
+test('16. Attended half-day with NO approved permission (firm) → STILL warns (Scenario B / pending / rejected)', async () => {
+  const wd = workingDates().length;
+  stub({ present: wd - 1, half: 1 });
+  // FIRM half-day — no approved permission (also models a PENDING or REJECTED request: not poolable).
+  const a = await computeMonthFacts(EMP, MONTH, YEAR, SETTINGS, { balance: { halfDays: 1, halfDayFirmDays: 1, incompleteDays: 0 } });
+  assert.strictEqual(a.lopDays, 0.5);
+  const w = lnaWarn(a);
+  assert.ok(w, 'a short day with no approved permission still flags leave-not-applied');
+  assert.strictEqual(w.days, 0.5);
+});
+
+test('17. Genuine absence still warns; an approved Early Logout half-day does NOT add to it', async () => {
+  const wd = workingDates().length;
+  stub({ present: wd - 2, half: 1 });                         // present + half = wd-1 → exactly 1 genuine absent day
+  const a = await computeMonthFacts(EMP, MONTH, YEAR, SETTINGS, { balance: { halfDays: 1, halfDayFirmDays: 0, incompleteDays: 0 } });
+  assert.strictEqual(a.lopDays, 1.5, '1 absent (1.0) + 1 half (0.5)');
+  const w = lnaWarn(a);
+  assert.ok(w, 'the genuine absent day still warns');
+  assert.strictEqual(w.days, 1, 'only the 1 absent day — the excused half-day (0.5) is removed from the warning');
+});
+
+test('18. Multiple approved Early Logout / Late Login half-days → all excused, no warning', async () => {
+  const wd = workingDates().length;
+  stub({ present: wd - 3, half: 3 });                         // 3 attended half-days, all poolable, no absence
+  const a = await computeMonthFacts(EMP, MONTH, YEAR, SETTINGS, { balance: { halfDays: 3, halfDayFirmDays: 0, incompleteDays: 0 } });
+  assert.strictEqual(a.lopDays, 1.5, '3 × 0.5');
+  assert.ok(!lnaWarn(a), 'all three excused → no leave-not-applied warning');
+});
+
+test('19. Mixed: 2 excused + 1 firm half-day → only the firm one warns', async () => {
+  const wd = workingDates().length;
+  stub({ present: wd - 3, half: 3 });                         // 3 half-days: 2 poolable, 1 firm
+  const a = await computeMonthFacts(EMP, MONTH, YEAR, SETTINGS, { balance: { halfDays: 3, halfDayFirmDays: 1, incompleteDays: 0 } });
+  assert.strictEqual(a.lopDays, 1.5, '3 × 0.5');
+  const w = lnaWarn(a);
+  assert.ok(w, 'the one firm half-day still warns');
+  assert.strictEqual(w.days, 0.5, '2 poolable (1.0) removed; the firm 0.5 remains');
 });
 
 // helper: present count that leaves exactly `absent` uncovered working days

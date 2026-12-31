@@ -122,7 +122,7 @@ async function structureGate(employeeId, month, year) {
  * still available the day is flagged "Leave Not Applied" (a warning, no deduction).
  * Pending requests never affect payroll (only approved leave is fetched).
  */
-async function computeMonthFacts(empId, month, year, settings) {
+async function computeMonthFacts(empId, month, year, settings, { balance = null } = {}) {
   const from = `${year}-${pad2(month)}-01`;
   const lastDay = new Date(year, month, 0).getDate();
   const to = `${year}-${pad2(month)}-${pad2(lastDay)}`;
@@ -180,13 +180,36 @@ async function computeMonthFacts(empId, month, year, settings) {
   const pendingLeaveDays = Math.min(round2(pendingRaw), uncovered);
   const lopDays = Math.max(0, round2(uncovered - pendingLeaveDays));
 
+  // ── Permission excusal for the "leave not applied" WARNING (single source: PR #61) ──
+  // An ATTENDED short day (Half Day) that an approved Late Login / Early Logout / Hour
+  // Adjustment has excused is POOLABLE — its missing half-day is covered by the month's
+  // hour balance / OT, NOT a "leave not applied" day. Without this, every Half Day leaves
+  // 0.5 in `lopDays` and fires the warning even when an approved Early Logout already covers
+  // the shortfall (the reported bug). Only GENUINELY absent days and FIRM half-days (worked
+  // short with NO approved permission — Scenario B) still warrant the warning. This changes
+  // ONLY the warning surface; the stored LOP/day counts are unchanged (generation overrides
+  // them from buildMonthlyBalance). Legacy (pre-rules) months keep the day-based behaviour.
+  let warnLopDays = lopDays;
+  try {
+    const rules = settings.attendanceRules || {};
+    const useNewRules = from >= (rules.effectiveDate || policy.attendance.newRulesFrom());
+    if (lopDays > 0 && useNewRules && rules.enableMonthlyHourBalance !== false) {
+      const bmb = balance || await monthlyBalance.buildMonthlyBalance({ employeeId: empId, year, month });
+      // Poolable (permission-excused) attended half-days = all attended half-days MINUS the
+      // FIRM (no-permission) and missing-punch ones. These are exactly the days an approved
+      // Late Login / Early Logout / Hour Adjustment waived (combined > 0 in the balance).
+      const poolableHalfDays = Math.max(0, round2((bmb.halfDays || 0) - (bmb.halfDayFirmDays || 0) - (bmb.incompleteDays || 0)));
+      warnLopDays = Math.max(0, round2(lopDays - poolableHalfDays * 0.5));
+    }
+  } catch { /* balance unavailable → keep the day-based warning (fail-safe, never blocks payroll) */ }
+
   const warnings = [];
   if (attendanceRows === 0) warnings.push({ code: 'attendance_missing', message: 'No attendance records exist for this month.' });
   if (workingDays === 0) warnings.push({ code: 'working_days_missing', message: 'No working days are configured for this month.' });
-  if (lopDays > 0) warnings.push({
+  if (warnLopDays > 0) warnings.push({
     // Code kept as `leave_not_applied` so the UI's Approve-Leave / Send-Reminder actions still fire.
-    code: 'leave_not_applied', days: lopDays,
-    message: available >= lopDays
+    code: 'leave_not_applied', days: warnLopDays,
+    message: available >= warnLopDays
       ? 'This employee has available leave balance but no approved leave request — these absent days are LOP (approve leave to reverse).'
       : 'This employee has absent days with no approved leave request — automatically LOP (approve leave or record an approved LOP to reverse).',
     balances: bal ? { casual: bal.casual.remaining, sick: bal.sick.remaining, earned: earnedRemaining, compOff: bal.compOff.balance } : null,
@@ -319,22 +342,27 @@ async function runGeneration({ month, year, employeeIds } = {}) {
         .reduce((s, a) => s + (Number(a && a.amount) || 0), 0);
       const overrides = { pfApplicable: structure.pfApplicable, pfAmount: structure.pfAmount, professionalTax: structure.professionalTax, incomeTax: structure.incomeTax, otherDeductions: structure.otherDeductions };
 
-      const att = await computeMonthFacts(emp.hr_hremployeeid, month, year, settings);
-      const advanceRecovery = await advanceService.applyMonthlyRecovery(emp.hr_hremployeeid, { year, month });
-
       // ── NEW hour-based rules (from the configured effective date, by attendance MONTH). ──
       // Legacy months keep the existing day-based LOP untouched. For new-rules months:
       //   • ABSENT day (no punch, no leave) → day-based LOP (respecting Absent-Creates-LOP)
       //   • ATTENDED day shortfall → EXACT hourly deduction (monthly hour balance)
       // The two are disjoint day-sets, so an absent day is never double-counted.
+      // Build the hour balance FIRST (new-rules months) so computeMonthFacts can reuse it to
+      // excuse permission-covered short days from the "leave not applied" warning — ONE call.
       const monthStart = `${year}-${pad2(month)}-01`;
       const rules = settings.attendanceRules || {};
       const useNewRules = monthStart >= (rules.effectiveDate || policy.attendance.newRulesFrom());
+      const bal = (useNewRules && rules.enableMonthlyHourBalance !== false)
+        ? await monthlyBalance.buildMonthlyBalance({ employeeId: emp.hr_hremployeeid, year, month })
+        : null;
+
+      const att = await computeMonthFacts(emp.hr_hremployeeid, month, year, settings, { balance: bal });
+      const advanceRecovery = await advanceService.applyMonthlyRecovery(emp.hr_hremployeeid, { year, month });
+
       let lopDaysForEngine = att.lopDays;                 // default: legacy day-based LOP
       let hourShortageDeduction = 0, shortageHours = 0, hourlyRate = 0, monthlyHourBalance = 0;
       let presentDaysStore = att.presentDays, absentDaysStore = att.absentDays, payDaysStore = att.payDays;
-      if (useNewRules && rules.enableMonthlyHourBalance !== false) {
-        const bal = await monthlyBalance.buildMonthlyBalance({ employeeId: emp.hr_hremployeeid, year, month });
+      if (bal) {
         monthlyHourBalance = bal.monthlyDifference; shortageHours = bal.shortageHours;
         // Absent LOP = truly-absent working days only (half/short attended days are NOT
         // day-LOP'd here — they flow through the hour balance instead).
