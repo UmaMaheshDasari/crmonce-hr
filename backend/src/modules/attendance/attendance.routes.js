@@ -145,6 +145,26 @@ router.get('/', requireAnyPermission('attendance.view'), async (req, res, next) 
       }
     } catch (_) { /* overlay is best-effort; attendance must never depend on it */ }
 
+    // Approved-permission TYPE overlay (display only): a HALF-DAY row that also has a FINALLY
+    // approved Early Logout / Late Login for that (employee, date) is labelled with the actual
+    // request type — "Early Logout" / "Late Login" — beside the status. Scoped to half-day rows
+    // (the enhancement target); one query for the page's date range (no per-row lookups); additive
+    // + best-effort (never changes the computed status). Pending / rejected / cancelled do not
+    // qualify (the map filters to auto/manager approved only).
+    try {
+      const halfRows = out.filter(r => r.hr_status === 'half_day');
+      const dates = halfRows.map(r => String(r.hr_date || '').slice(0, 10)).filter(Boolean).sort();
+      if (dates.length) {
+        const typeMap = await lateLoginService.approvedPermissionTypeMap({ from: dates[0], to: dates[dates.length - 1], employeeId: targetId || undefined });
+        if (typeMap.size) {
+          halfRows.forEach(r => {
+            const t = typeMap.get(`${r._hr_hremployee_value}|${String(r.hr_date || '').slice(0, 10)}`);
+            if (t) { r.hr_permissiontype = t; r.hr_permissionlabel = t === 'early_logout' ? 'Early Logout' : 'Late Login'; }
+          });
+        }
+      }
+    } catch (_) { /* best-effort; attendance must never depend on it */ }
+
     // Approved-leave overlay: a punched date that ALSO has an APPROVED leave (half or full)
     // surfaces BOTH portions on the row — e.g. "Half Day" + "Approved Leave (0.5)", or
     // "Approved Leave (Full Day)" alongside the worked hours. Additive + best-effort: it
