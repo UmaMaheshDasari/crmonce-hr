@@ -977,6 +977,38 @@ async function approvedSet({ from, to, employeeId } = {}) {
   } catch { return new Set(); }
 }
 
+// FINALLY-approved only (auto-approved or HR/manager-approved). Pending / rejected / cancelled /
+// submitted are deliberately excluded — a day is labelled with its request type only once the
+// request is actually approved (task rule 4). Reuses the SAME statuses as the OT-deduction gate.
+const APPROVED_PERMISSION_STATUSES = `(hr_status eq '${PP.STATUS.AUTO_APPROVED}' or hr_status eq '${PP.STATUS.MANAGER_APPROVED}')`;
+
+/**
+ * Map of `${employeeId}|${date}` → approved permission request type ('early_logout' | 'late_login')
+ * for a date window. Lets the attendance grid label a row with the ACTUAL approved request type
+ * (Early Logout / Late Login) in ONE query — no per-row lookups. Only FINALLY approved records
+ * qualify (auto/manager approved); pending / rejected / cancelled are excluded at the query. If a
+ * day has BOTH an approved early_logout and late_login (rare), early_logout wins — it is the one
+ * tied to the short/early-exit half day. Best-effort: any failure (incl. the requesttype column
+ * not provisioned) yields an empty Map, so the grid simply shows no extra label (task rule 3).
+ */
+async function approvedPermissionTypeMap({ from, to, employeeId } = {}) {
+  try {
+    const filters = [APPROVED_PERMISSION_STATUSES, `(hr_requesttype eq 'early_logout' or hr_requesttype eq 'late_login')`];
+    if (employeeId) filters.push(`hr_employeeid eq '${esc(employeeId)}'`);
+    if (from) filters.push(`hr_date ge '${esc(String(from).slice(0, 10))}'`);
+    if (to) filters.push(`hr_date le '${esc(String(to).slice(0, 10))}'`);
+    const { data } = await d365.getList(LATE, { select: 'hr_employeeid,hr_date,hr_requesttype', filter: filters.join(' and '), top: 5000 });
+    const map = new Map();
+    for (const r of (data || [])) {
+      const key = `${r.hr_employeeid}|${String(r.hr_date || '').slice(0, 10)}`;
+      const type = String(r.hr_requesttype || 'late_login');
+      if (map.get(key) === 'early_logout') continue;   // early_logout already won for this day
+      map.set(key, type);
+    }
+    return map;
+  } catch { return new Map(); }
+}
+
 // Marker that distinguishes a SCANNER-created (punch-only) record from an employee-submitted
 // one — so the scanner can reconcile/reverse only its OWN records, and the UI can badge them.
 const AUTO_CREATED_BY = 'Late Login Policy (auto)';
@@ -1092,7 +1124,7 @@ async function markAutoRecordIneligible(record, reason) {
 
 module.exports = {
   list, getRaw, shape, create, cancel, monthlyCount, qualifyingCount, monthlyUsage, managerDecision,
-  summary, approvedOn, approvedSet, policy, REQ_LABEL,
+  summary, approvedOn, approvedSet, approvedPermissionTypeMap, policy, REQ_LABEL,
   lateByMinutes, emailLateLoginInfoToHR, emailLeaveRequired, hasCheckIn, verifyTodaysAttendance,
   resolveShiftStart, resolveShiftEnd, resolveShiftWindow,
   evaluatePermission, permissionMinutes, rangeMessage, MAX_PERMISSION_MINUTES, LIMIT_MESSAGE,

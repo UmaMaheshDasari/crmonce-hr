@@ -401,7 +401,20 @@ export default function AttendancePage() {
               <span className={`w-2 h-2 rounded-full ${cfg.dot}`} />
               {cfg.label}
             </span>
-            {r.hr_lateloginapproved && (
+            {/* Approved permission TYPE beside the status (e.g. "Half Day | Early Logout").
+                Set by the backend only on half-day rows with a FINALLY approved Early Logout /
+                Late Login. When present it carries the specific request type, so the generic
+                "Late Present" badge below is suppressed to avoid a duplicate. */}
+            {r.hr_permissiontype && (
+              <span title={`An approved ${r.hr_permissionlabel} request covers this day`}
+                className={`inline-flex items-center text-[11px] font-semibold px-2 py-0.5 rounded-full border ${
+                  r.hr_permissiontype === 'early_logout'
+                    ? 'text-rose-700 bg-rose-50 border-rose-100'
+                    : 'text-indigo-700 bg-indigo-50 border-indigo-100'}`}>
+                {r.hr_permissionlabel}
+              </span>
+            )}
+            {r.hr_lateloginapproved && !r.hr_permissiontype && (
               <span title="An approved Late Login covers this day" className="inline-flex items-center text-[11px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-100 px-2 py-0.5 rounded-full">
                 {r.hr_lateloginlabel || 'Late Present'}
               </span>
