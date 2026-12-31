@@ -51,16 +51,18 @@ function rec(date, punches) { return { hr_hrattendanceid: `a-${date}`, hr_date: 
 function empFromFilter(opts, key) { const m = new RegExp(`${key} eq '([^']+)'`).exec((opts && opts.filter) || ''); return m ? m[1] : null; }
 
 /** Run scanDate for ONE date with per-employee stubbed attendance / leave / adjustment data. */
-async function scan({ employees = [EMP], recByEmp = {}, leavesByEmp = {}, adjByEmp = {}, date = DATE, rules = RULES_ON, holidays = [], weekOff = [] } = {}) {
+async function scan({ employees = [EMP], recByEmp = {}, leavesByEmp = {}, adjByEmp = {}, lateByEmp = {}, date = DATE, rules = RULES_ON, holidays = [], weekOff = [] } = {}) {
   const orig = { glo: d365.getListOptional, gl: d365.getList, sr: shiftHistory.resolveShiftForDate, ps: payrollSettings.getResolved, woff: attnCfg.weekOffDays };
   attnCfg.weekOffDays = weekOff; attnCfg.setDynamicHolidays(holidays);
   payrollSettings.getResolved = async () => ({ attendanceRules: rules });
   shiftHistory.resolveShiftForDate = async () => SHIFT;
   const LEAVE = d365.constructor.entities.leave;
   const REQ = d365.constructor.entities.attendanceRequest;
+  const LATE = d365.constructor.entities.lateLogin;
   d365.getListOptional = async (entity, opts) => {
     if (entity === LEAVE) return { data: leavesByEmp[empFromFilter(opts, '_hr_hremployee_value')] || [] };
     if (entity === REQ) return { data: (adjByEmp[empFromFilter(opts, 'hr_employeeid')] || []).filter((a) => a.hr_status === 'approved') };   // server filters pending out
+    if (entity === LATE) return { data: lateByEmp[empFromFilter(opts, 'hr_employeeid')] || [] };   // self-service permissions (hr_latelogins)
     return { data: [] };
   };
   d365.getList = async (entity, opts) => {
@@ -152,6 +154,49 @@ test('6h with PENDING Early-Logout → still reminded (pending ≠ approved)', a
   const r = await scan({
     recByEmp: { E1: rec(DATE, ['09:00', '15:00']) },
     adjByEmp: { E1: [{ hr_attendancedate: DATE, hr_punchtype: 'early_logout', hr_status: 'pending', hr_adjustmenthours: '3' }] },
+  });
+  assert.equal(r.sent, 1);
+  assert.equal(r.lateEarly, 1);
+});
+
+// ── Self-service permissions in hr_latelogins (the reported secondary bug) ──
+// The reminder used to read Early Logout ONLY from the legacy attendanceRequest table, so a real
+// approved Early Logout / Late Login submitted through the permission flow (hr_latelogins) was
+// invisible and the reminder was sent anyway. These lock in that an APPROVED hr_latelogins record
+// waives the reminder, while a non-approved one does not.
+test('6h with approved Early-Logout in hr_latelogins → waived, NO reminder (the fix)', async () => {
+  const r = await scan({
+    recByEmp: { E1: rec(DATE, ['09:00', '15:00']) },   // 6h
+    lateByEmp: { E1: [{ hr_date: DATE, hr_requesttype: 'early_logout', hr_status: 'manager_approved', hr_expectedtime: '18:00', hr_actualtime: '15:00' }] },
+  });
+  assert.equal(r.sent, 0);
+  assert.equal(r.waivedAdjustment, 1);
+  assert.equal(sent.length, 0);
+});
+
+test('6h with approved Late Login in hr_latelogins → waived, NO reminder (same rule for both types)', async () => {
+  const r = await scan({
+    recByEmp: { E1: rec(DATE, ['11:00', '17:00']) },   // 6h, came in late
+    lateByEmp: { E1: [{ hr_date: DATE, hr_requesttype: 'late_login', hr_status: 'auto_approved', hr_expectedtime: '09:00', hr_actualtime: '11:00' }] },
+  });
+  assert.equal(r.sent, 0);
+  assert.equal(r.waivedAdjustment, 1);
+  assert.equal(sent.length, 0);
+});
+
+test('6h with manager_pending Early-Logout in hr_latelogins → still reminded (not finally approved)', async () => {
+  const r = await scan({
+    recByEmp: { E1: rec(DATE, ['09:00', '15:00']) },
+    lateByEmp: { E1: [{ hr_date: DATE, hr_requesttype: 'early_logout', hr_status: 'manager_pending', hr_expectedtime: '18:00', hr_actualtime: '15:00' }] },
+  });
+  assert.equal(r.sent, 1);
+  assert.equal(r.lateEarly, 1);
+});
+
+test('6h with manager_rejected Early-Logout in hr_latelogins → still reminded', async () => {
+  const r = await scan({
+    recByEmp: { E1: rec(DATE, ['09:00', '15:00']) },
+    lateByEmp: { E1: [{ hr_date: DATE, hr_requesttype: 'early_logout', hr_status: 'manager_rejected', hr_expectedtime: '18:00', hr_actualtime: '15:00' }] },
   });
   assert.equal(r.sent, 1);
   assert.equal(r.lateEarly, 1);
